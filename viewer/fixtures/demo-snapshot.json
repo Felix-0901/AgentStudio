@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "generatedAt": 1800000000000,
+  "teams": [
+    {
+      "id": "t1",
+      "label": "Team 1",
+      "leadKnown": true
+    },
+    {
+      "id": "t2",
+      "label": "Team 2",
+      "leadKnown": false
+    }
+  ],
+  "agents": [
+    {
+      "id": "a1",
+      "vendor": "codex",
+      "role": "lead",
+      "state": "working",
+      "teamId": "t1",
+      "parentId": null,
+      "tags": [],
+      "firstSeenAt": 1799999450000,
+      "stateSince": 1799999963000
+    },
+    {
+      "id": "a2",
+      "vendor": "claude",
+      "role": "worker",
+      "state": "working",
+      "teamId": "t1",
+      "parentId": "a1",
+      "tags": [],
+      "firstSeenAt": 1799999450000,
+      "stateSince": 1799999926000
+    },
+    {
+      "id": "a3",
+      "vendor": "gemini",
+      "role": "subagent",
+      "state": "waiting",
+      "teamId": "t1",
+      "parentId": "a1",
+      "tags": [],
+      "firstSeenAt": 1799999450000,
+      "stateSince": 1799999889000
+    },
+    {
+      "id": "a4",
+      "vendor": "codex",
+      "role": "worker",
+      "state": "working",
+      "teamId": "t2",
+      "parentId": null,
+      "tags": [],
+      "firstSeenAt": 1799999450000,
+      "stateSince": 1799999852000
+    },
+    {
+      "id": "a5",
+      "vendor": "claude",
+      "role": "worker",
+      "state": "failed",
+      "teamId": "t2",
+      "parentId": null,
+      "tags": [],
+      "firstSeenAt": 1799999450000,
+      "stateSince": 1799999815000
+    },
+    {
+      "id": "a6",
+      "vendor": "gemini",
+      "role": "solo",
+      "state": "working",
+      "teamId": null,
+      "parentId": null,
+      "tags": [],
+      "firstSeenAt": 1799999450000,
+      "stateSince": 1799999778000
+    },
+    {
+      "id": "a7",
+      "vendor": "other",
+      "role": "worker",
+      "state": "idle",
+      "teamId": "t2",
+      "parentId": null,
+      "tags": [],
+      "firstSeenAt": 1799999450000,
+      "stateSince": 1799999741000
+    },
+    {
+      "id": "a8",
+      "vendor": "claude",
+      "role": "worker",
+      "state": "working",
+      "teamId": "t1",
+      "parentId": "a1",
+      "tags": ["discussion"],
+      "firstSeenAt": 1799999450000,
+      "stateSince": 1799999704000
+    },
+    {
+      "id": "a9",
+      "vendor": "gemini",
+      "role": "worker",
+      "state": "working",
+      "teamId": "t2",
+      "parentId": null,
+      "tags": ["review"],
+      "firstSeenAt": 1799999450000,
+      "stateSince": 1799999667000
+    }
+  ],
+  "counts": {
+    "working": 6,
+    "waiting": 1,
+    "idle": 1,
+    "done": 0,
+    "failed": 1
+  }
+}

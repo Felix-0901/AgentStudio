@@ -1,5 +1,6 @@
 // 右側邊欄外殼（主管維護）：最上方固定顯示「等你 / 工作中」，下面用分頁切換各功能。
-// 各分頁的內容由 src/features/<id>/tab.tsx 提供：default export 元件，選擇性 export setupTab(ctx)。
+// 各分頁的內容由 src/features/<id>/tab.tsx 提供：default export 元件，選擇性 export setupTab(ctx, selectedTab)；
+// selectedTab 是目前選中的分頁 id，分頁沒被選中時可以略過刷新。
 import { atom, Badge, Heading, plugin, read, Row, set, Stack, Tab, Tabs, Text, type PanelContext } from 'orca'
 import type { EnabledFeatures, OverviewSummary } from './core/protocol'
 import CleanupTab, { setupTab as setupCleanup } from './features/cleanup/tab'
@@ -31,9 +32,9 @@ export function setup(ctx: PanelContext): void {
     set(features, next)
     void refreshSummary()
   })
-  setupOverview?.(ctx)
-  setupResources?.(ctx)
-  setupCleanup?.(ctx)
+  setupOverview?.(ctx, selectedTab)
+  setupResources?.(ctx, selectedTab)
+  setupCleanup?.(ctx, selectedTab)
 }
 
 export default function Panel() {

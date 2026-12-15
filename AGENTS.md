@@ -2,7 +2,7 @@
 
 ## 結構與負責範圍
 - `orca-plugin.json`、`src/worker.ts`、`src/panel.tsx`、`src/contracts/*`、`src/core/*`、`THIRD_PARTY_NOTICES.md`、`README.md`、`AGENTS.md`：只由主管修改。需要新增設定、capability、事件或共用請求時，在回報中列出要加的內容。
-- `src/features/<id>/`：單一功能模組。背景程式部分 export 一個 `WorkerFeature`（`src/contracts/feature.ts`），側邊欄分頁 `tab.tsx` default export 元件、選擇性 export `setupTab(ctx)`。
+- `src/features/<id>/`：單一功能模組。背景程式部分 export 一個 `WorkerFeature`（`src/contracts/feature.ts`），側邊欄分頁 `tab.tsx` default export 元件、選擇性 export `setupTab(ctx, selectedTab)`。
 - 功能自己的 panel 請求寫在 `src/features/<id>/protocol.ts`（module augmentation），名稱以 `<id>.` 開頭。
 - `src/studio/`：Agent Team 資料層、隱私過濾、本機網頁伺服器。`viewer/`：Agent Team 網頁與場景。兩者只透過 `src/contracts/public-snapshot.ts` 溝通。
 

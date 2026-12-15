@@ -15,7 +15,10 @@ export const scenarios = {
     requests: {
       'overview.board': board,
       'overview.summary': { waiting: 1, working: 1 },
-      'overview.prs': [{ workspaceId: 'one', title: '#42 結帳流程', detail: '檢查失敗', failing: true }]
+      'overview.prs': {
+        rows: [{ workspaceId: 'one', title: '#42 結帳流程', detail: '檢查失敗', failing: true }],
+        truncated: true
+      }
     },
     persisted: { plugin: { selectedTab: 'overview' } }
   }

@@ -1,3 +1,4 @@
+// Agent Team 第一版不載入，manifest 已移除它的指令；測試以 mountWorker 的 commands 選項補上宣告。
 import { get } from 'node:http'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { listen } from './server'
@@ -103,7 +104,7 @@ test('Raw host, CLI and error data never reach snapshot, SSE, command response o
       await instance.ready
     },
     deactivate: () => instance.dispose()
-  }, { host })
+  }, { host, commands: ['agentStudio.openTeamView'], events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'] })
   try {
     const response = await fetch(url + '/api/snapshot')
     const body = await response.text()
@@ -172,7 +173,7 @@ test('CLI read errors are logged without raw error content', async () => {
       await instance.ready
     },
     deactivate: () => instance.dispose()
-  }, { host })
+  }, { host, commands: ['agentStudio.openTeamView'], events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'] })
   try {
     assert.deepEqual(worker.logs, ['[studio] 無法讀取派工關係'])
   } finally {

@@ -1,9 +1,10 @@
 // Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
 import { execFile } from 'node:child_process'
+import { ORCA_CLI } from '../../core/orca-cli'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { WorkerFeature } from '../../contracts/feature'
 import type { OverviewSummary } from '../../core/protocol'
-import type { Board, Entry, Pull } from './protocol'
+import type { Board, Entry, PullList } from './protocol'
 import { classify, compare, pulls, summarize } from './model'
 
 async function collect(orca: OrcaWorkerApi, signal: AbortSignal): Promise<Board> {
@@ -36,15 +37,15 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal): Promise<Board>
 }
 
 // The host API has no linked PRs. Keep the CLI out of the agent event and summary paths.
-function readPulls(spaces: Entry[], signal: AbortSignal): Promise<Pull[] | null> {
-  if (!spaces.length) return Promise.resolve([])
+function readPulls(spaces: Entry[], signal: AbortSignal): Promise<PullList | null> {
+  if (!spaces.length) return Promise.resolve({ rows: [], truncated: false })
   return new Promise(resolve => {
-    execFile('/Applications/Orca.app/Contents/Resources/bin/orca', ['worktree', 'ps', '--json'],
+    execFile(ORCA_CLI, ['worktree', 'ps', '--json'],
       { signal, timeout: 8000, maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
         if (error) return resolve(null)
         try {
           const response = JSON.parse(stdout)
-          resolve(response.ok && Array.isArray(response.result?.worktrees) ? pulls(spaces, response.result.worktrees) : null)
+          resolve(response.ok && Array.isArray(response.result?.worktrees) ? pulls(spaces, response.result) : null)
         } catch {
           resolve(null)
         }

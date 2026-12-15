@@ -1,5 +1,5 @@
 // Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
-import type { Entry, Pull, State } from './protocol'
+import type { Entry, Pull, PullList, State } from './protocol'
 import type { OverviewSummary } from '../../core/protocol'
 
 export function classify(state?: string): State {
@@ -24,10 +24,10 @@ type CliTree = {
   linkedPR?: { number: number; state?: string; title?: string; checksStatus?: string }
 }
 
-export function pulls(spaces: Entry[], trees: CliTree[]): Pull[] {
+export function pulls(spaces: Entry[], result: { worktrees: CliTree[]; truncated?: boolean }): PullList {
   const rows: Pull[] = []
   for (const { workspaceId, title } of spaces) {
-    const pr = trees.find(t => t.worktreeId === workspaceId ||
+    const pr = result.worktrees.find(t => t.worktreeId === workspaceId ||
       (t.identity?.key && 'identity:' + t.identity.key === workspaceId))?.linkedPR
     const state = pr?.state?.toLowerCase()
     if (!pr || state === 'merged' || state === 'closed') continue
@@ -37,5 +37,6 @@ export function pulls(spaces: Entry[], trees: CliTree[]): Pull[] {
     const detail = [title, state === 'draft' ? '草稿' : '', checks].filter(Boolean).join(' · ')
     rows.push({ workspaceId, failing, detail, title: ('#' + pr.number + ' ' + (pr.title || '')).slice(0, 180) })
   }
-  return rows.sort((a, b) => Number(b.failing) - Number(a.failing))
+  rows.sort((a, b) => Number(b.failing) - Number(a.failing))
+  return { rows, truncated: result.truncated === true }
 }

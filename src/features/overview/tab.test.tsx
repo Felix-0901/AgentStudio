@@ -16,11 +16,13 @@ test('等你排在工作中與閒置前，摘要按 Agent 計數', () => {
 
 test('PR 依 identity 或工作區配對，失敗置頂並排除已合併', () => {
   const spaces = ['a', 'identity:b', 'c'].map(workspaceId => ({ workspaceId, title: '', state: classify(), detail: '' }))
-  assert.deepEqual(pulls(spaces, [
+  const list = pulls(spaces, { truncated: true, worktrees: [
     { worktreeId: 'a', linkedPR: { number: 1, checksStatus: 'pending' } },
     { worktreeId: 'B', identity: { key: 'b' }, linkedPR: { number: 2, checksStatus: 'failure' } },
     { worktreeId: 'c', linkedPR: { number: 3, state: 'merged' } }
-  ]).map(p => p.workspaceId), ['identity:b', 'a'])
+  ] })
+  assert.equal(list.truncated, true)
+  assert.deepEqual(list.rows.map(p => p.workspaceId), ['identity:b', 'a'])
 })
 
 test('摘要只有在計數變動時才送出', async () => {
@@ -52,6 +54,7 @@ test('總覽點擊 Agent 跳到終端', async () => {
   try {
     assert.deepEqual(v.errors, [])
     assert.deepEqual(v.warnings, [])
+    assert.match(JSON.stringify(v.tree()), /PR 清單不完整/)
     assert.match(JSON.stringify(v.tree()), /檢查失敗/)
     await v.press(v.findAll({ type: 'ListItem' })[0])
     assert.deepEqual(opened, { workspaceId: 'one', terminalId: 'term' })
@@ -71,5 +74,23 @@ test('面板隱藏時不請求清單', async () => {
     await v.setVisible(true)
     await v.post('overview.changed', null)
     assert.equal(reads, 1)
+  } finally { await v.unmount() }
+})
+
+test('PR 清單被截斷且無匹配時，完整刷新後才顯示空清單', async () => {
+  let list = pulls([], { worktrees: [], truncated: true })
+  const host = mockHost({ requests: {
+    ...scenarios['overview-waiting'].requests,
+    'overview.prs': () => list
+  } })
+  const v = await mount({ default: OverviewTab, setup: setupTab }, { host })
+  try {
+    assert.ok(v.find({ text: 'PR 清單不完整' }))
+    assert.equal(v.find({ text: '沒有待處理的 PR' }), null)
+    list = pulls([], { worktrees: [] })
+    await v.press({ label: '重新整理總覽' })
+    assert.equal(v.find({ text: 'PR 清單不完整' }), null)
+    assert.ok(v.find({ text: '沒有待處理的 PR' }))
+    assert.deepEqual(v.errors, [])
   } finally { await v.unmount() }
 })

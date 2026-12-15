@@ -6,8 +6,8 @@ Felix 的個人 Orca 外掛（macOS、Orca 1.4.300 以上）。融合幾個 MIT 
   - 總覽：誰在等你、誰在工作、各 worktree 與 PR 狀態
   - 資源：整台電腦與各 worktree 的 CPU、記憶體（沒有停止按鈕）
   - 收尾：沒 commit、沒 push、有 stash 的 worktree
-- **Agent Team 畫面**：點狀態列「Agent Team」會在 Orca 開分頁；直播時 OBS 瀏覽器來源使用 `http://127.0.0.1:47321/`。畫面只收匿名代號、角色、狀態與時間。
-- 各分頁與 Agent Team 畫面都能在 Orca「設定 → 外掛 → Agent Studio」關閉，關閉後停止對應的背景取樣。
+- 各分頁都能在 Orca「設定 → 外掛 → Agent Studio」關閉，關閉後停止對應的背景取樣。
+- **Agent Team 畫面（暫停）**：`src/studio/`（匿名資料層、本機網頁伺服器）與 `viewer/`（2.5D 工作室）已有雛形，但第一版不載入；之後重新設計多種場景時再啟用。
 
 ## 開發
 
@@ -20,7 +20,7 @@ orca plugin check . --json
 orca plugin dev watch . --json # 載入 Orca，需要 Felix 核准權限
 ```
 
-Agent Team 畫面不連 Orca 的展示模式：開 `viewer/index.html?demo=1`。
+Agent Team 雛形的展示模式：用本機靜態伺服器開 `viewer/index.html?demo=1`。
 
 ## 授權
 

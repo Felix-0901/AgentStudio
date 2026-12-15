@@ -9,7 +9,24 @@ import ResourcesTab, { setupTab as setupResources } from './features/resources/t
 
 const features = atom<EnabledFeatures | null>(null)
 const summary = atom<OverviewSummary | null>(null)
+/** 使用者最後選的分頁（跨面板保存）。 */
 const selectedTab = atom('selectedTab', 'overview', { persist: 'plugin' })
+/** 實際顯示的分頁：selectedTab 被關掉時改用第一個開著的分頁。各分頁用它判斷要不要刷新。 */
+const activeTab = atom<string>('overview')
+const TAB_ORDER = ['overview', 'resources', 'cleanup'] as const
+
+function applyFeatures(next: EnabledFeatures): void {
+  set(features, next)
+  const preferred = read(selectedTab)
+  const open = TAB_ORDER.filter((id) => next[id])
+  set(activeTab, open.includes(preferred as (typeof TAB_ORDER)[number]) ? preferred : (open[0] ?? preferred))
+  void refreshSummary()
+}
+
+function selectTab(value: string): void {
+  set(selectedTab, value)
+  set(activeTab, value)
+}
 
 async function refreshSummary(): Promise<void> {
   if (read(features)?.overview === false) return set(summary, null)
@@ -22,19 +39,13 @@ async function refreshSummary(): Promise<void> {
 
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
-    plugin.on('core.featuresChanged', (next) => {
-      set(features, next)
-      void refreshSummary()
-    }),
+    plugin.on('core.featuresChanged', applyFeatures),
     plugin.on('overview.summaryChanged', (next) => set(summary, next))
   )
-  void plugin.request('core.features').then((next) => {
-    set(features, next)
-    void refreshSummary()
-  })
-  setupOverview?.(ctx, selectedTab)
-  setupResources?.(ctx, selectedTab)
-  setupCleanup?.(ctx, selectedTab)
+  void plugin.request('core.features').then(applyFeatures)
+  setupOverview?.(ctx, activeTab)
+  setupResources?.(ctx, activeTab)
+  setupCleanup?.(ctx, activeTab)
 }
 
 export default function Panel() {
@@ -74,7 +85,7 @@ export default function Panel() {
       {tabs.length === 0 ? (
         <Text muted>所有分頁都已在設定中關閉。</Text>
       ) : (
-        <Tabs label="功能" value={read(selectedTab)} onChange={(value) => set(selectedTab, value)}>
+        <Tabs label="功能" value={read(activeTab)} onChange={selectTab}>
           {tabs}
         </Tabs>
       )}

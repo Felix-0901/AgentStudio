@@ -3,7 +3,7 @@
   "id": "agent-studio",
   "name": "Agent Studio",
   "version": "0.1.0",
-  "description": "Felix 的個人 Orca 工具箱：Agent 狀態、資源、收尾檢查，以及可直播的 Agent Team 畫面。",
+  "description": "Felix 的個人 Orca 工具箱：Agent 狀態總覽、整機與 worktree 資源、收尾檢查。",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.300"
@@ -21,42 +21,63 @@
         "ui": "components"
       }
     ],
-    "commands": [
-      {
-        "id": "agentStudio.openTeamView",
-        "title": "Agent Studio：開啟 Agent Team 畫面"
-      }
-    ],
-    "statusBarItems": [
-      {
-        "id": "team",
-        "text": "Agent Team",
-        "icon": "agent",
-        "alignment": "left",
-        "tooltip": "開啟 Agent Team 畫面",
-        "command": "agentStudio.openTeamView"
-      }
-    ],
     "events": [
-      { "on": "agent.status.changed" },
-      { "on": "workspace.changed" },
-      { "on": "workspace.created" },
-      { "on": "workspace.removed" }
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
     ],
     "settings": [
-      { "key": "features.overview", "title": "顯示「總覽」分頁", "type": "boolean", "default": true },
-      { "key": "features.resources", "title": "顯示「資源」分頁", "description": "關閉後停止資源取樣。", "type": "boolean", "default": true },
-      { "key": "features.cleanup", "title": "顯示「收尾」分頁", "description": "關閉後停止 Git 狀態檢查。", "type": "boolean", "default": true },
-      { "key": "features.studio", "title": "啟用 Agent Team 畫面", "description": "關閉後停止本機網頁伺服器。", "type": "boolean", "default": true },
-      { "key": "studio.port", "title": "Agent Team 畫面的本機連接埠", "description": "只綁定 127.0.0.1。OBS 瀏覽器來源使用 http://127.0.0.1:<連接埠>/。", "type": "integer", "default": 47321, "minimum": 1024, "maximum": 65535 },
-      { "key": "resources.sampleSeconds", "title": "資源取樣間隔（秒）", "type": "integer", "default": 5, "minimum": 2, "maximum": 60 }
+      {
+        "key": "features.overview",
+        "title": "顯示「總覽」分頁",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "features.resources",
+        "title": "顯示「資源」分頁",
+        "description": "關閉後停止資源取樣。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "features.cleanup",
+        "title": "顯示「收尾」分頁",
+        "description": "關閉後停止 Git 狀態檢查。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "resources.sampleSeconds",
+        "title": "資源取樣間隔（秒）",
+        "type": "integer",
+        "default": 5,
+        "minimum": 2,
+        "maximum": 60
+      }
     ]
   },
   "capabilities": [
-    { "kind": "workspace:read" },
-    { "kind": "agent:read" },
-    { "kind": "workspace:write" },
-    { "kind": "storage:own" },
-    { "kind": "settings:own" }
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "settings:own"
+    }
   ]
 }

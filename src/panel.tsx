@@ -1,0 +1,82 @@
+// 右側邊欄外殼（主管維護）：最上方固定顯示「等你 / 工作中」，下面用分頁切換各功能。
+// 各分頁的內容由 src/features/<id>/tab.tsx 提供：default export 元件，選擇性 export setupTab(ctx)。
+import { atom, Badge, Heading, plugin, read, Row, set, Stack, Tab, Tabs, Text, type PanelContext } from 'orca'
+import type { EnabledFeatures, OverviewSummary } from './core/protocol'
+import CleanupTab, { setupTab as setupCleanup } from './features/cleanup/tab'
+import OverviewTab, { setupTab as setupOverview } from './features/overview/tab'
+import ResourcesTab, { setupTab as setupResources } from './features/resources/tab'
+
+const features = atom<EnabledFeatures | null>(null)
+const summary = atom<OverviewSummary | null>(null)
+const selectedTab = atom('selectedTab', 'overview', { persist: 'plugin' })
+
+async function refreshSummary(): Promise<void> {
+  if (read(features)?.overview === false) return set(summary, null)
+  try {
+    set(summary, await plugin.request('overview.summary'))
+  } catch {
+    set(summary, null)
+  }
+}
+
+export function setup(ctx: PanelContext): void {
+  ctx.subscriptions.push(
+    plugin.on('core.featuresChanged', (next) => {
+      set(features, next)
+      void refreshSummary()
+    }),
+    plugin.on('overview.summaryChanged', (next) => set(summary, next))
+  )
+  void plugin.request('core.features').then((next) => {
+    set(features, next)
+    void refreshSummary()
+  })
+  setupOverview?.(ctx)
+  setupResources?.(ctx)
+  setupCleanup?.(ctx)
+}
+
+export default function Panel() {
+  const enabled = read(features)
+  const counts = read(summary)
+  if (!enabled) return <Text muted>載入中…</Text>
+
+  const tabs = [
+    enabled.overview && (
+      <Tab value="overview" label="總覽" icon="agent">
+        <OverviewTab />
+      </Tab>
+    ),
+    enabled.resources && (
+      <Tab value="resources" label="資源" icon="gauge">
+        <ResourcesTab />
+      </Tab>
+    ),
+    enabled.cleanup && (
+      <Tab value="cleanup" label="收尾" icon="branch">
+        <CleanupTab />
+      </Tab>
+    )
+  ].filter(Boolean)
+
+  return (
+    <Stack gap="md">
+      <Row justify="between">
+        <Heading>Agent Studio</Heading>
+        {counts && (
+          <Row gap="xs">
+            <Badge tone={counts.waiting > 0 ? 'warning' : 'neutral'}>等你 {counts.waiting}</Badge>
+            <Badge tone="accent">工作中 {counts.working}</Badge>
+          </Row>
+        )}
+      </Row>
+      {tabs.length === 0 ? (
+        <Text muted>所有分頁都已在設定中關閉。</Text>
+      ) : (
+        <Tabs label="功能" value={read(selectedTab)} onChange={(value) => set(selectedTab, value)}>
+          {tabs}
+        </Tabs>
+      )}
+    </Stack>
+  )
+}

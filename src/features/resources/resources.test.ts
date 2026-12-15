@@ -3,6 +3,7 @@ import { History } from './history'
 import { macMemoryOf, parseSysctl, parseVmStat } from './memory'
 import { aggregate, attribute, parseDockerPs, parseDockerStats, parseLsof, parsePs, parseTop } from './model'
 import { basic, RemoteReader } from './remote'
+import { run } from './sampler'
 import { schedule } from './worker'
 
 test('macOS memory counts unaccounted pages and reads swap, pressure and page size', () => {
@@ -72,10 +73,13 @@ test('changing sample interval replaces timer and disposal prevents late setting
   const active = new Set<number>()
   const calls: number[] = []
   const loop = schedule(seconds => calls.push(seconds), {
+    now: () => 0,
     setInterval(_fn: TimerHandler, delay = 0) { active.add(delay); return delay },
     clearInterval(id?: number) { if (id !== undefined) active.delete(id) }
   })
   loop.change(undefined)
+  assert.equal(active.size, 0)
+  loop.request()
   assert.deepEqual([...active], [5000])
   loop.change(2)
   assert.deepEqual([...active], [2000])
@@ -92,4 +96,47 @@ test('Compose totals are capped by the Docker VM and unlabelled containers stay 
     [base, { ...base, id: 'b', workingDir: '' }], { rootFor: () => '/w', exists: () => true })
   assert.equal(rows.length, 1)
   assert.deepEqual(rows[0].groups.docker, { cpu: 10, memory: 250 })
+})
+
+test('idle sampling pauses after one minute without requests and resumes immediately on demand', () => {
+  let now = 0
+  let fire: (() => void) | undefined
+  const calls: [number, boolean][] = []
+  const loop = schedule((seconds, resumed) => calls.push([seconds, resumed]), {
+    now: () => now,
+    setInterval(fn: TimerHandler) { fire = fn as () => void; return 1 },
+    clearInterval() { fire = undefined }
+  })
+  loop.change(60)
+  assert.equal(fire, undefined)
+  assert.deepEqual(calls, [])
+  loop.request()
+  now = 30_000
+  loop.request()
+  now = 60_000
+  fire!()
+  assert.deepEqual(calls, [[60, true], [60, false]])
+  now = 120_000
+  fire!()
+  assert.equal(fire, undefined)
+  loop.change(5)
+  assert.equal(calls.length, 2)
+  loop.request()
+  assert.deepEqual(calls.at(-1), [5, true])
+  now += 60_000
+  fire!()
+  assert.equal(fire, undefined)
+  loop.dispose()
+  loop.request()
+  assert.equal(calls.length, 3)
+})
+
+test('aborting an in-flight execFile cancels the read before the process timeout', async () => {
+  const controller = new AbortController()
+  const start = Date.now()
+  const result = run(controller.signal, '/bin/sleep', ['4'], { timeout: 10_000, allowFail: true })
+  controller.abort()
+  const error = await result.catch(reason => reason)
+  assert.equal(error, controller.signal.reason)
+  assert.ok(Date.now() - start < 3000)
 })

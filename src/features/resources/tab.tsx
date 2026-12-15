@@ -5,10 +5,13 @@ const snapshot = atom<Snapshot | null>(null)
 const failed = atom(false)
 
 export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>) {
-  let enabled = true
+  let enabled = false
+  let active = false
+  let lastRequest = 0
   let version = 0
+  const visible = () => enabled && !ctx.signal.aborted && read(ctx.visible) && (!selected || read(selected) === 'resources')
   async function refresh() {
-    if (!enabled || ctx.signal.aborted || !read(ctx.visible) || (selected && read(selected) !== 'resources')) return
+    lastRequest = Date.now()
     const request = ++version
     try {
       const next = await plugin.request('resources.snapshot')
@@ -19,16 +22,34 @@ export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>) {
       if (request === version && !ctx.signal.aborted) set(failed, true)
     }
   }
+  function update(changed = false) {
+    const next = visible()
+    // Keep a visible tab active even when the sampling interval itself is 60 seconds.
+    if (next && (!active || changed || Date.now() - lastRequest >= 30_000)) void refresh()
+    active = next
+  }
+  const timer = setInterval(() => update(), 1000)
   ctx.subscriptions.push(
-    plugin.on('resources.changed', refresh),
+    { dispose: () => clearInterval(timer) },
+    plugin.on('resources.changed', () => update(true)),
     plugin.on('core.featuresChanged', features => {
       enabled = features.resources
-      version++
-      if (enabled) void refresh()
-      else set(snapshot, null)
+      if (!enabled) {
+        version++
+        set(snapshot, null)
+      }
+      update()
     })
   )
-  void refresh()
+  // The shell resolves the active tab asynchronously from core.features. Check again
+  // after that initial request, before waiting for the first visibility timer.
+  function initialize(value: boolean) {
+    if (ctx.signal.aborted || version !== 0) return
+    enabled = value
+    update()
+  }
+  if (selected) void plugin.request('core.features').then(features => initialize(features.resources), () => initialize(true))
+  else initialize(true)
 }
 
 const names: Record<Group, string> = {

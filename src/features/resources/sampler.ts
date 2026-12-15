@@ -18,16 +18,17 @@ export const BIN = {
   ps: '/bin/ps',
   top: '/usr/bin/top',
   lsof: '/usr/sbin/lsof',
-  orca: first(['/Applications/Orca.app/Contents/Resources/bin/orca', '/opt/homebrew/bin/orca', '/usr/local/bin/orca'], 'orca'),
   docker: first(['/usr/local/bin/docker', '/opt/homebrew/bin/docker', join(homedir(), '.docker/bin/docker')], '')
 }
 
 export const PS_ARGS = ['-Ao', 'pid=,ppid=,time=,rss=,command=']
 
-export function run(file: string, args: readonly string[], options: { allowFail?: boolean; timeout?: number } = {}): Promise<string> {
+export function run(signal: AbortSignal, file: string, args: readonly string[], options: { allowFail?: boolean; timeout?: number } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { encoding: 'utf8', maxBuffer: 16 * 2 ** 20, timeout: options.timeout ?? 4000 },
-      (error, stdout) => error && !(options.allowFail && stdout) ? reject(new Error('讀取失敗')) : resolve(stdout))
+    signal.throwIfAborted()
+    execFile(file, args, { signal, encoding: 'utf8', maxBuffer: 16 * 2 ** 20, timeout: options.timeout ?? 4000 },
+      (error, stdout) => signal.aborted ? reject(signal.reason) :
+        error && !(options.allowFail && stdout) ? reject(new Error('讀取失敗')) : resolve(stdout))
   })
 }
 
@@ -59,8 +60,8 @@ export class Sampler {
 
   private async machine(): Promise<MachineReading> {
     const [vm, sys] = await Promise.all([
-      run(VM_STAT_PATH, []).catch(() => ''),
-      run(SYSCTL_PATH, ['-n', ...SYSCTL_NAMES], { allowFail: true }).catch(() => '')
+      run(this.signal, VM_STAT_PATH, []).catch(() => ''),
+      run(this.signal, SYSCTL_PATH, ['-n', ...SYSCTL_NAMES], { allowFail: true }).catch(() => '')
     ])
     const current = ticks()
     const elapsed = current.total - this.previous.total
@@ -78,19 +79,22 @@ export class Sampler {
   }
 
   async sample(seconds: number, list: () => Promise<OrcaWorktree[]>) {
+    this.signal.throwIfAborted()
     const now = Date.now()
     const warnings: string[] = []
     const [machine, trees, procs] = await Promise.all([
       this.machine(),
       list().catch(() => { warnings.push('無法讀取工作區'); return [] }),
-      run(BIN.ps, PS_ARGS).then(parsePs).catch(() => [])
+      run(this.signal, BIN.ps, PS_ARGS).then(parsePs).catch(() => [])
     ])
+    this.signal.throwIfAborted()
     this.orcaWorktrees = trees
     this.gitRoots.clear()
     if (!procs.length) warnings.push('無法讀取程序')
     const warming = !this.readings.size
     const cpu = this.cpuPerProcess(procs, seconds)
-    if (!this.signal.aborted) await Promise.all([this.refreshCwds(procs, now), this.refreshTop(now), this.refreshDocker(now)])
+    await Promise.all([this.refreshCwds(procs, now), this.refreshTop(now), this.refreshDocker(now)])
+    this.signal.throwIfAborted()
     if (this.cwdFailed) warnings.push('無法完整辨識工作目錄')
     if (this.dockerFailed) warnings.push('Docker 無法連線')
     const resolver = this.resolver()
@@ -141,7 +145,7 @@ export class Sampler {
     const missing = new Set(procs.filter((p) => this.cwds.get(p.pid)?.command !== p.command).map((p) => p.pid))
     const found = new Map<number, string>()
     const lsof = async (args: string[]) => {
-      const out = await run(BIN.lsof, ['-a', '-d', 'cwd', '-Fn', '-w', ...args], { allowFail: true, timeout: 10_000 }).catch(() => '')
+      const out = await run(this.signal, BIN.lsof, ['-a', '-d', 'cwd', '-Fn', '-w', ...args], { allowFail: true, timeout: 10_000 }).catch(() => '')
       if (full && !out) this.cwdFailed = true
       for (const [pid, cwd] of parseLsof(out)) found.set(pid, cwd)
     }
@@ -164,7 +168,7 @@ export class Sampler {
   private async refreshTop(now: number): Promise<void> {
     if (now - this.at.top < 15_000) return
     this.at.top = now
-    const out = await run(BIN.top, ['-l', '1', '-stats', 'pid,mem', '-n', '5000'], { timeout: 10_000 }).catch(() => '')
+    const out = await run(this.signal, BIN.top, ['-l', '1', '-stats', 'pid,mem', '-n', '5000'], { timeout: 10_000 }).catch(() => '')
     if (!out) return this.footprints.clear()
     const parsed = parseTop(out)
     this.footprints = parsed.footprints
@@ -179,9 +183,9 @@ export class Sampler {
     this.at.docker = now
     try {
       const format = '{{.ID}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Label "com.docker.compose.project"}}\t{{.Names}}'
-      const ps = parseDockerPs(await run(BIN.docker, ['ps', '--format', format], { timeout: 10_000 }))
+      const ps = parseDockerPs(await run(this.signal, BIN.docker, ['ps', '--format', format], { timeout: 10_000 }))
       const stats = ps.length && !this.signal.aborted
-        ? parseDockerStats(await run(BIN.docker, ['stats', '--no-stream', '--format', '{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}'], { timeout: 20_000 }))
+        ? parseDockerStats(await run(this.signal, BIN.docker, ['stats', '--no-stream', '--format', '{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}'], { timeout: 20_000 }))
         : new Map<string, { cpu: number; memory: number }>()
       this.dockerFailed = false
       this.containers = ps.map((c) => ({ ...c, cpu: stats.get(c.id)?.cpu ?? 0, memory: stats.get(c.id)?.memory ?? 0 }))

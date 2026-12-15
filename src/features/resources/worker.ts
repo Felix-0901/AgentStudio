@@ -2,24 +2,54 @@ import type { WorkerFeature } from '../../contracts/feature'
 import { History } from './history'
 import type { Machine, Snapshot } from './protocol'
 import { RemoteReader } from './remote'
-import { BIN, run, Sampler } from './sampler'
+import { ORCA_CLI } from '../../core/orca-cli'
+import { run, Sampler } from './sampler'
 
 const intervalKey = 'resources.sampleSeconds'
 
-export function schedule(tick: (seconds: number) => void, clock = { setInterval, clearInterval }) {
+const idleMs = 60_000
+
+export function schedule(
+  tick: (seconds: number, resumed: boolean) => void,
+  clock = { setInterval, clearInterval, now: Date.now }
+) {
   let timer: ReturnType<typeof setInterval> | undefined
+  let seconds = 5
+  let requestedAt = 0
   let disposed = false
+
+  function pause() {
+    if (timer !== undefined) clock.clearInterval(timer)
+    timer = undefined
+  }
+
+  function start(resumed: boolean) {
+    pause()
+    timer = clock.setInterval(() => {
+      if (clock.now() - requestedAt >= idleMs) pause()
+      else tick(seconds, false)
+    }, seconds * 1000)
+    tick(seconds, resumed)
+  }
+
   return {
+    request() {
+      if (disposed) return
+      const now = clock.now()
+      const resume = timer === undefined || now - requestedAt >= idleMs
+      requestedAt = now
+      if (resume) start(true)
+    },
     change(value: unknown) {
       if (disposed) return
-      const seconds = typeof value === 'number' && Number.isInteger(value) ? Math.min(60, Math.max(2, value)) : 5
-      if (timer !== undefined) clock.clearInterval(timer)
-      timer = clock.setInterval(() => tick(seconds), seconds * 1000)
-      tick(seconds)
+      seconds = typeof value === 'number' && Number.isInteger(value) ? Math.min(60, Math.max(2, value)) : 5
+      if (timer === undefined) return
+      if (clock.now() - requestedAt >= idleMs) pause()
+      else start(false)
     },
     dispose() {
       disposed = true
-      if (timer !== undefined) clock.clearInterval(timer)
+      pause()
     }
   }
 }
@@ -31,19 +61,14 @@ export const resourcesFeature: WorkerFeature = {
     const initial = await orca.settings.get(intervalKey)
     const controller = new AbortController()
     const { signal } = controller
-    const sampler = new Sampler(signal)
-    const remote = new RemoteReader(args => run(BIN.orca, args))
+    let sampler: Sampler
+    const remote = new RemoteReader(args => run(signal, ORCA_CLI, args))
     const history = new History()
     let local: Snapshot | null = null
     let paired: Machine[] = []
     let unavailable = false
     let sampling = false
     let polling = false
-    const handle = orca.panels.handle('resources.snapshot', () => local && ({
-      ...local, machines: [...local.machines, ...paired],
-      warnings: unavailable ? [...local.warnings, '無法讀取配對主機清單'] : local.warnings
-    }))
-
     async function sample(seconds: number) {
       let truncated = false
       const { machine, ...result } = await sampler.sample(seconds, async () => {
@@ -66,7 +91,9 @@ export const resourcesFeature: WorkerFeature = {
     }
 
     const notify = () => { if (!signal.aborted) orca.panels.post('resources.changed', null) }
-    const loop = schedule(seconds => {
+    const loop = schedule((seconds, resumed) => {
+      // Discard old CPU counters and cached PIDs across an idle gap.
+      if (resumed) sampler = new Sampler(signal)
       if (!sampling) {
         sampling = true
         void sample(seconds).catch(() => {
@@ -77,6 +104,13 @@ export const resourcesFeature: WorkerFeature = {
         polling = true
         void poll().catch(() => { unavailable = true; paired = [] })
           .finally(() => { polling = false; if (paired.length || unavailable) notify() })
+      }
+    })
+    const handle = orca.panels.handle('resources.snapshot', () => {
+      loop.request()
+      return local && {
+        ...local, machines: [...local.machines, ...paired],
+        warnings: unavailable ? [...local.warnings, '無法讀取配對主機清單'] : local.warnings
       }
     })
     let revision = 0

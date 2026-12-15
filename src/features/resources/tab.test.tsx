@@ -26,3 +26,24 @@ test('renders host and worktree measurements and skips refresh while hidden', as
     await panel.unmount()
   }
 })
+
+test('showing a previously hidden tab refreshes without a worker event', async () => {
+  let requests = 0
+  const host = mockHost({ requests: {
+    'resources.snapshot': () => {
+      requests++
+      return scenarios['resources-busy'].requests['resources.snapshot']
+    }
+  } })
+  const panel = await mount({ default: ResourcesTab, setup: setupTab }, { host, visible: false })
+  try {
+    assert.equal(requests, 0)
+    await panel.setVisible(true)
+    await new Promise(resolve => setTimeout(resolve, 1150))
+    await panel.settled()
+    assert.equal(requests, 1)
+    assert.ok(JSON.stringify(panel.tree()).includes('範例工作區'))
+  } finally {
+    await panel.unmount()
+  }
+})

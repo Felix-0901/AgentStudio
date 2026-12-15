@@ -1,0 +1,41 @@
+// Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
+import type { Entry, Pull, State } from './protocol'
+import type { OverviewSummary } from '../../core/protocol'
+
+export function classify(state?: string): State {
+  if (state === 'waiting' || state === 'blocked' || state === 'permission') return 'waiting'
+  return state === 'working' ? 'working' : 'idle'
+}
+
+const rank = { waiting: 0, working: 1, idle: 2 }
+export function compare(a: Entry, b: Entry) {
+  return rank[a.state] - rank[b.state] || a.title.localeCompare(b.title)
+}
+
+export function summarize(entries: Entry[]): OverviewSummary {
+  const counts = { waiting: 0, working: 0 }
+  for (const { state } of entries) if (state !== 'idle') counts[state]++
+  return counts
+}
+
+type CliTree = {
+  worktreeId: string
+  identity?: { key?: string }
+  linkedPR?: { number: number; state?: string; title?: string; checksStatus?: string }
+}
+
+export function pulls(spaces: Entry[], trees: CliTree[]): Pull[] {
+  const rows: Pull[] = []
+  for (const { workspaceId, title } of spaces) {
+    const pr = trees.find(t => t.worktreeId === workspaceId ||
+      (t.identity?.key && 'identity:' + t.identity.key === workspaceId))?.linkedPR
+    const state = pr?.state?.toLowerCase()
+    if (!pr || state === 'merged' || state === 'closed') continue
+    const failing = pr.checksStatus === 'failure'
+    const checks = failing ? '檢查失敗' : pr.checksStatus === 'pending' ? '檢查中'
+      : pr.checksStatus === 'success' ? '檢查通過' : '檢查未知'
+    const detail = [title, state === 'draft' ? '草稿' : '', checks].filter(Boolean).join(' · ')
+    rows.push({ workspaceId, failing, detail, title: ('#' + pr.number + ' ' + (pr.title || '')).slice(0, 180) })
+  }
+  return rows.sort((a, b) => Number(b.failing) - Number(a.failing))
+}

@@ -82,7 +82,8 @@ function Meter({ label, value }: { label: string; value: number | null }) {
       <Text muted size="xs">{label}</Text>
       <Text size="md" weight="semibold">{percent(value)}</Text>
     </Row>
-    {value !== null && <Progress label={label} labelHidden value={value} />}
+    {/* 讀不到時也畫空的長條，讓每張卡的版面一致。 */}
+    <Progress label={label} labelHidden value={value ?? 0} />
   </Stack>
 }
 
@@ -95,14 +96,14 @@ function MachineCard({ machine }: { machine: Machine }) {
   return <Box border={tone ?? true} background="card" radius="md" padding="sm" gap="xs">
     <Row justify="between" wrap>
       <Text size="sm" weight="semibold">{machine.name}</Text>
-      {tone && <Text size="xs" tone={tone}>{tone === 'danger' ? '壓力嚴重' : '壓力偏高'}</Text>}
+      {offline ? <Text size="xs" muted>離線</Text>
+        : tone && <Text size="xs" tone={tone}>{tone === 'danger' ? '壓力嚴重' : '壓力偏高'}</Text>}
     </Row>
-    {offline ? <Text muted>離線</Text> : <>
-      <Meter label="CPU" value={machine.cpu} />
-      <Meter label="記憶體" value={memory} />
-      {local && <Text muted size="xs">Swap 已用 {bytes(machine.swap ?? null)}</Text>}
-      {trend && <Text muted size="xs" truncate>{trend}</Text>}
-    </>}
+    {/* 每張卡固定四段：CPU、記憶體、Swap、趨勢；讀不到的顯示「—」。 */}
+    <Meter label="CPU" value={offline ? null : machine.cpu} />
+    <Meter label="記憶體" value={offline ? null : memory} />
+    <Text muted size="xs">Swap 已用 {bytes(local ? machine.swap ?? null : null)}</Text>
+    <Text muted size="xs" truncate>{!offline && trend ? trend : '—'}</Text>
   </Box>
 }
 

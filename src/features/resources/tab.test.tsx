@@ -20,7 +20,8 @@ test('renders host and worktree measurements and skips refresh while hidden', as
     const trendAt = texts.findIndex(node => node.props.truncate)
     const swapAt = texts.findIndex(node => JSON.stringify(node).includes('Swap 已用'))
     assert.ok(trendAt > swapAt && swapAt >= 0, 'CPU 趨勢在 Swap 下方')
-    assert.deepEqual(panel.findAll({ type: 'Progress' }).map(node => node.props.value), [58, 75, 20])
+    // 遠端讀不到記憶體也保留空長條：每張卡都是 CPU、記憶體兩條。
+    assert.deepEqual(panel.findAll({ type: 'Progress' }).map(node => node.props.value), [58, 75, 20, 0, 0, 0])
     assert.deepEqual(panel.findAll({ type: 'Box' }).map(node => node.props.border), ['warning', true, true])
     assert.equal(panel.findAll({ type: 'Callout' }).length, 1)
     assert.deepEqual(panel.findAll({ type: 'ListItem' }).map(row => row.props.icon),
@@ -133,6 +134,8 @@ test('遠端主機的記憶體總量為零時顯示離線', async () => {
   try {
     assert.ok(panel.find({ type: 'Text', text: machine.name }))
     assert.ok(panel.find({ type: 'Text', text: '離線' }))
-    assert.deepEqual(panel.findAll({ type: 'Progress' }), [])
+    // 離線仍保留同樣的版面：兩條空長條、Swap 與趨勢顯示「—」。
+    assert.deepEqual(panel.findAll({ type: 'Progress' }).map(node => node.props.value), [0, 0])
+    assert.ok(panel.find({ type: 'Text', text: 'Swap 已用 —' }))
   } finally { await panel.unmount() }
 })

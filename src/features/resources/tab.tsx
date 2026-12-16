@@ -92,7 +92,6 @@ function MachineCard({ machine }: { machine: Machine }) {
   const memory = local && machine.used !== null && machine.total ? 100 * machine.used / machine.total : null
   const tone = machine.pressure === 'critical' ? 'danger' : machine.pressure === 'warning' ? 'warning' : undefined
   const trend = compact(machine.cpuTrend)
-  const memoryTrend = local ? compact(machine.memoryTrend) : ''
   return <Box border={tone ?? true} background="card" radius="md" padding="sm" gap="xs">
     <Row justify="between" wrap>
       <Text size="sm" weight="semibold">{machine.name}</Text>
@@ -102,9 +101,7 @@ function MachineCard({ machine }: { machine: Machine }) {
       <Meter label="CPU" value={machine.cpu} />
       <Meter label="記憶體" value={memory} />
       {local && <Text muted size="xs">Swap 已用 {bytes(machine.swap ?? null)}</Text>}
-      {(trend || memoryTrend) && <Text muted size="xs">
-        {[trend && 'CPU ' + trend, memoryTrend && '記憶體 ' + memoryTrend].filter(Boolean).join(' · ')}
-      </Text>}
+      {trend && <Text muted size="xs" truncate>{trend}</Text>}
     </>}
   </Box>
 }
@@ -115,9 +112,9 @@ function Worktrees({ loads, warming }: { loads: Load[]; warming: boolean }) {
       const group = load.groups[key]
       return group ? [{ key, ...group }] : []
     }).sort((a, b) => warming ? b.memory - a.memory : b.cpu - a.cpu || b.memory - a.memory)
-    const parts = groups.map(group => names[group.key] + ' ' + usage(group, warming && group.key !== 'docker'))
-    return <ListItem key={index} title={load.name} icon={groups[0] ? icons[groups[0].key] : 'folder'}
-      description={parts.join(' · ') || '未偵測到程序或容器'}>
+    const top = groups[0]
+    return <ListItem key={index} title={load.name} icon={top ? icons[top.key] : 'folder'}
+      description={top ? '主要是' + names[top.key] + (groups.length > 1 ? '，另 ' + (groups.length - 1) + ' 類' : '') : '未偵測到程序或容器'}>
       <Text muted size="sm">{warming ? bytes(load.memory) : percent(load.cpu)}</Text>
     </ListItem>
   })}</List>
@@ -134,8 +131,8 @@ export default function ResourcesTab() {
       <Grid columns={data.machines.length > 1 ? 2 : 1} gap="sm">
         {data.machines.map(m => <MachineCard key={m.name} machine={m} />)}
       </Grid>
-      {data.machines.some(m => m.cpuTrend || (m.level === 'local' && m.memoryTrend)) &&
-        <Text muted size="xs">近 30 分鐘</Text>}
+      {data.machines.some(m => m.cpuTrend) &&
+        <Text muted size="xs">卡片下方為近 30 分鐘 CPU；列的圖示代表最吃資源的是 Agent、網站、Docker 或 MCP</Text>}
     </>}
     {!error && !!data?.warnings.length && <Callout tone="warning" icon="warning">
       <Stack gap="xs">{data.warnings.map(message => <Text key={message}>{message}</Text>)}</Stack>

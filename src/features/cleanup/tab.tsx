@@ -1,5 +1,5 @@
 // Adapted from brodesigns/orca-session-check @ bb2f77a243cbace5cd3ef120475c281a67b925ae (MIT, licenses/session-check.txt)
-import { atom, Badge, Card, Collapsible, EmptyState, Grid, Heading, IconButton, List, ListItem, plugin, read, RelativeTime, Row, set, settings, Stack, Text, type PanelContext, type ReadonlyAtom } from 'orca'
+import { atom, Callout, Collapsible, EmptyState, IconButton, List, ListItem, plugin, read, RelativeTime, Row, set, settings, Stack, Text, type IconName, type PanelContext, type ReadonlyAtom } from 'orca'
 import type { Scan, Session } from './protocol'
 
 const data = atom<Scan | null>(null)
@@ -63,53 +63,53 @@ async function open(workspaceId: string) {
   set(error, ok ? '' : '無法開啟工作區。')
 }
 
-function tone(reason: string) {
-  if (reason.startsWith('疑似機密')) return 'danger'
-  if (reason.endsWith('未提交')) return 'warning'
-  if (reason.endsWith('未推送')) return 'accent'
-  return 'neutral'
+function issue(reason: string): { icon: IconName; tone?: 'danger'; priority: number } {
+  if (reason.startsWith('疑似機密')) return { icon: 'warning', tone: 'danger', priority: 0 }
+  if (/未知|未檢查|需另查/.test(reason)) return { icon: 'info', tone: 'danger', priority: 1 }
+  if (reason.endsWith('未提交')) return { icon: 'edit', priority: 2 }
+  if (reason.endsWith('未推送')) return { icon: 'upload', priority: 3 }
+  return { icon: 'info', priority: 4 }
 }
 
-function rowsList(rows: Session[]) {
-  return <List>{rows.map(row => (
-    <ListItem key={row.workspaceId} title={row.title} onPress={() => open(row.workspaceId)}>
-      <Stack gap="xs">
-        {!!row.reasons.length && <Row gap="xs" wrap>
-          {row.reasons.map(reason => <Badge key={reason} tone={tone(reason)}>{reason}</Badge>)}
-        </Row>}
-        {row.secrets.length > 0 && <Text size="sm" tone="danger">Git 未忽略或已追蹤 · {row.secrets.join('、')}</Text>}
-      </Stack>
+function rowsList(rows: Session[], running = false) {
+  return <List>{rows.map(row => {
+    const reasons = [...row.reasons].sort((a, b) => issue(a).priority - issue(b).priority)
+    const main = reasons[0]
+    const primary = main ? issue(main) : null
+    const state = row.agent === 'waiting' ? 'Agent 等你' : row.agent === 'working' ? 'Agent 工作中' : 'Agent 狀態未知'
+    const details = [
+      ...(running ? reasons : reasons.slice(1)),
+      ...row.secrets,
+      ...(!running && row.agent === 'unknown' ? [state] : [])
+    ]
+    return <ListItem key={row.workspaceId} title={row.title}
+      icon={running ? 'activity' : primary?.icon ?? 'check'}
+      description={details.join(' · ') || undefined} onPress={() => open(row.workspaceId)}>
+      {running ? <Text tone={row.agent === 'waiting' ? 'warning' : undefined} muted={row.agent !== 'waiting'}>{state}</Text>
+        : primary && <Text tone={primary.tone} muted={!primary.tone}>{main}</Text>}
     </ListItem>
-  ))}</List>
+  })}</List>
 }
 
 export default function CleanupTab() {
   const scan = read(data)
+  const running = scan?.rows.filter(row => row.agent === 'waiting' || row.agent === 'working') ?? []
   const needsAttention = scan?.rows.filter(row => row.reasons.length > 0) ?? []
-  const clean = scan?.rows.filter(row => !row.reasons.length) ?? []
+  const clean = scan?.rows.filter(row => !row.reasons.length && row.agent !== 'waiting' && row.agent !== 'working') ?? []
   return <Stack gap="md">
-    {scan && <Grid columns={2} gap="xs">
-      <Card><Stack gap="xs">
-        <Heading level={2}><Text tone="warning" muted={!needsAttention.length}>{needsAttention.length}</Text></Heading>
-        <Text size="xs">需要處理</Text>
-      </Stack></Card>
-      <Card><Stack gap="xs">
-        <Heading level={2}><Text tone="success" muted={!clean.length}>{clean.length}</Text></Heading>
-        <Text size="xs">已乾淨</Text>
-      </Stack></Card>
-    </Grid>}
-    <Row justify="between">
-      <Heading level={2}>收尾檢查</Heading>
-      <IconButton icon="refresh" label="重新檢查" disabled={read(busy)} onPress={refresh} />
+    <Row justify="between" align="center">
+      {scan ? <Text>{`${needsAttention.length} 個要處理 · `}<RelativeTime at={scan.at} /></Text>
+        : <Text muted>{read(error) ? '收尾檢查' : '正在檢查工作樹…'}</Text>}
+      <IconButton icon="refresh" label="重新檢查" variant="ghost" size="sm" disabled={read(busy)} onPress={refresh} />
     </Row>
-    {read(error) && <Text tone="warning">{read(error)}</Text>}
-    {read(busy) && <Text muted>正在檢查工作樹…</Text>}
+    {read(error) && <Text tone="danger">{read(error)}</Text>}
     {scan && <Stack gap="sm">
-      <Text muted>上次檢查 <RelativeTime at={scan.at} /> · 關閉前請重新檢查</Text>
-      {scan.truncated && <Text tone="warning">工作區清單不完整</Text>}
-      {!scan.rows.length && <EmptyState title="目前沒有工作樹" />}
-      {!!needsAttention.length && rowsList(needsAttention)}
-      {!!clean.length && <Collapsible title={`已乾淨 ${clean.length} 個`} defaultOpen={false}>{rowsList(clean)}</Collapsible>}
+      {scan.truncated && <Callout tone="warning" icon="warning">清單不完整</Callout>}
+      {!scan.rows.length ? (!scan.truncated && <EmptyState title="目前沒有工作樹" />) : <>
+        {!!needsAttention.length && rowsList(needsAttention)}
+        <Collapsible title={`還在跑 ${running.length} 個`} defaultOpen={false}>{rowsList(running, true)}</Collapsible>
+        <Collapsible title={`已乾淨 ${clean.length} 個`} defaultOpen={false}>{rowsList(clean)}</Collapsible>
+      </>}
     </Stack>}
   </Stack>
 }

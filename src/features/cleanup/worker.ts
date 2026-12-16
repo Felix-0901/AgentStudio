@@ -13,7 +13,7 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal): Promise<Scan> 
     while (!signal.aborted && cursor < trees.length) {
       const w = trees[cursor++]
       const title = [w.project, w.name, w.branch !== w.name ? w.branch : null].filter(Boolean).join(' / ').slice(0, 140)
-      const row: Session = { workspaceId: w.id, title, reasons: [], secrets: [] }
+      const row: Session = { workspaceId: w.id, title, agent: null, reasons: [], secrets: [] }
       rows.push(row)
       if (w.hostId !== 'local') row.reasons.push('非本機或主機未知，未檢查 Git')
       else {
@@ -24,14 +24,15 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal): Promise<Scan> 
         }
       }
       if (signal.aborted) return
+      const status = w.status?.state
       try {
         const { agents } = await orca.host.call('agents.list', { workspaceId: w.id })
-        if (agents.some(a => a.state === 'waiting' || a.state === 'blocked') || w.status?.state === 'permission')
-          row.reasons.push('Agent 等你')
-        if (agents.some(a => a.state === 'working') || w.status?.state === 'working')
-          row.reasons.push('Agent 工作中')
+        if (agents.some(a => a.state === 'waiting' || a.state === 'blocked') || status === 'permission')
+          row.agent = 'waiting'
+        else if (agents.some(a => a.state === 'working') || status === 'working')
+          row.agent = 'working'
       } catch {
-        row.reasons.push('Agent 狀態未知')
+        row.agent = status === 'permission' ? 'waiting' : status === 'working' ? 'working' : 'unknown'
       }
     }
   }

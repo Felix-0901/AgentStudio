@@ -3,7 +3,7 @@
   "id": "agent-studio",
   "name": "Agent Studio",
   "version": "0.2.0",
-  "description": "個人 Orca 工具箱：Agent 狀態總覽、整機與 worktree 資源、收尾檢查、Skill 使用統計、手機 App 建置。",
+  "description": "個人 Orca 工具箱：Agent 狀態總覽、整機與 worktree 資源、收尾檢查、Skill 使用統計。",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.300"
@@ -64,13 +64,6 @@
         "default": true
       },
       {
-        "key": "features.mobile",
-        "title": "顯示「手機」分頁",
-        "description": "關閉後停止偵測手機 App 專案與裝置。",
-        "type": "boolean",
-        "default": true
-      },
-      {
         "key": "resources.sampleSeconds",
         "title": "資源取樣間隔（秒）",
         "type": "integer",
@@ -92,9 +85,6 @@
     },
     {
       "kind": "settings:own"
-    },
-    {
-      "kind": "storage:own"
     }
   ]
 }

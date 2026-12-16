@@ -5,7 +5,6 @@ import { atom, Badge, Heading, plugin, read, Row, set, Stack, Tab, Tabs, Text, t
 import type { EnabledFeatures, OverviewSummary } from './core/protocol'
 import CleanupTab, { setupTab as setupCleanup } from './features/cleanup/tab'
 import OverviewTab, { setupTab as setupOverview } from './features/overview/tab'
-import MobileTab, { setupTab as setupMobile } from './features/mobile/tab'
 import ResourcesTab, { setupTab as setupResources } from './features/resources/tab'
 import SkillsTab, { setupTab as setupSkills } from './features/skills/tab'
 
@@ -15,7 +14,7 @@ const summary = atom<OverviewSummary | null>(null)
 const selectedTab = atom('selectedTab', 'overview', { persist: 'plugin' })
 /** 實際顯示的分頁：selectedTab 被關掉時改用第一個開著的分頁。各分頁用它判斷要不要刷新。 */
 const activeTab = atom<string>('overview')
-const TAB_ORDER = ['overview', 'resources', 'cleanup', 'skills', 'mobile'] as const
+const TAB_ORDER = ['overview', 'resources', 'cleanup', 'skills'] as const
 
 function applyFeatures(next: EnabledFeatures): void {
   set(features, next)
@@ -49,7 +48,6 @@ export function setup(ctx: PanelContext): void {
   setupResources?.(ctx, activeTab)
   setupCleanup?.(ctx, activeTab)
   setupSkills?.(ctx, activeTab)
-  setupMobile?.(ctx, activeTab)
 }
 
 export default function Panel() {
@@ -76,11 +74,6 @@ export default function Panel() {
     enabled.skills && (
       <Tab value="skills" label="Skill" icon="puzzle">
         <SkillsTab />
-      </Tab>
-    ),
-    enabled.mobile && (
-      <Tab value="mobile" label="手機" icon="rocket">
-        <MobileTab />
       </Tab>
     )
   ].filter(Boolean)

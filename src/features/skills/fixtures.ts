@@ -8,7 +8,6 @@ function scenario(rows: Usage[]) {
         overview: false,
         resources: false,
         cleanup: false,
-        mobile: false,
         studio: false
       },
       'skills.snapshot': { rows, projects: ['範例專案'], partial: false, pending: false }

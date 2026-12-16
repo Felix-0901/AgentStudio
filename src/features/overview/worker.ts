@@ -3,18 +3,24 @@ import { execFile } from 'node:child_process'
 import { ORCA_CLI } from '../../core/orca-cli'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { WorkerFeature } from '../../contracts/feature'
-import type { OverviewSummary } from '../../core/protocol'
-import type { Board, Entry, PullList, State } from './protocol'
+import type { Board, Entry, PullList, State, Summary } from './protocol'
 import { classify, cleanTaskTitle, compare, pulls, summarize } from './model'
+import { matchSites, siteSampler, workspaceTitle } from './servers'
 
-async function collect(orca: OrcaWorkerApi, signal: AbortSignal): Promise<Board> {
+function summaryOf(board: Board): Summary {
+  const counts = summarize(board.agents, board.sites)
+  return board.sitesUnavailable ? { ...counts, sitesUnavailable: true } : counts
+}
+
+async function collect(orca: OrcaWorkerApi, signal: AbortSignal, sample: ReturnType<typeof siteSampler>): Promise<Board> {
   const list = await orca.host.call('workspace.list', { includeStatus: true })
-  const board: Board = { agents: [], spaces: [], partial: list.truncated || !!list.statusTruncated }
+  const servers = sample()
+  const board: Board = { sites: [], agents: [], spaces: [], partial: list.truncated || !!list.statusTruncated }
   let cursor = 0
   async function lane() {
     while (!signal.aborted && cursor < list.workspaces.length) {
       const w = list.workspaces[cursor++]
-      const title = [w.project, w.name].filter(Boolean).join(' / ').slice(0, 140)
+      const title = workspaceTitle(w)
       const space: Entry = {
         workspaceId: w.id, title, detail: (w.branch || '').slice(0, 100),
         state: classify(w.status?.state, w.status?.unread),
@@ -44,6 +50,9 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal): Promise<Board>
     }
   }
   await Promise.all(Array.from({ length: 6 }, lane))
+  const result = await servers
+  if (result) board.sites = matchSites(list.workspaces, result)
+  else board.sitesUnavailable = true
   board.agents.sort(compare)
   board.spaces.sort(compare)
   return board
@@ -66,63 +75,69 @@ function readPulls(spaces: Entry[], signal: AbortSignal): Promise<PullList | nul
   })
 }
 
-export const overviewFeature: WorkerFeature = {
-  id: 'overview',
-  settingKey: 'features.overview',
-  start(orca) {
-    const controller = new AbortController()
-    const { signal } = controller
-    let current: Board | undefined
-    let previous: OverviewSummary | undefined
-    let pending: Promise<Board> | undefined
-    let timer: ReturnType<typeof setTimeout> | undefined
-    function refresh() {
-      return pending ??= collect(orca, signal).then(board => {
-        if (!signal.aborted) {
-          current = board
-          const summary = summarize(board.agents)
-          if (summary.waiting !== previous?.waiting || summary.working !== previous?.working ||
-              summary.unread !== previous?.unread) {
-            previous = summary
-            orca.panels.post('overview.summaryChanged', summary)
+export const overviewFeature = createOverviewFeature()
+
+export function createOverviewFeature(makeSampler = siteSampler): WorkerFeature {
+  return {
+    id: 'overview',
+    settingKey: 'features.overview',
+    start(orca) {
+      const controller = new AbortController()
+      const { signal } = controller
+      const sample = makeSampler(signal)
+      let current: Board | undefined
+      let previous: Summary | undefined
+      let pending: Promise<Board> | undefined
+      let timer: ReturnType<typeof setTimeout> | undefined
+      function refresh() {
+        return pending ??= collect(orca, signal, sample).then(board => {
+          if (!signal.aborted) {
+            current = board
+            const summary = summaryOf(board)
+            if (summary.waiting !== previous?.waiting || summary.working !== previous?.working ||
+                summary.unread !== previous?.unread || summary.sites !== previous?.sites ||
+                board.sitesUnavailable !== previous?.sitesUnavailable) {
+              previous = summary
+              orca.panels.post('overview.summaryChanged', summary)
+            }
           }
-        }
-        return board
-      }).finally(() => { pending = undefined })
+          return board
+        }).finally(() => { pending = undefined })
+      }
+      function schedule() {
+        if (timer || signal.aborted) return
+        timer = setTimeout(async () => {
+          timer = undefined
+          if (pending) return schedule()
+          try {
+            await refresh()
+            if (!signal.aborted) orca.panels.post('overview.changed', null)
+          } catch {
+            orca.log('總覽暫時無法更新')
+          }
+        }, 500)
+      }
+      const handles = [
+        orca.panels.handle('overview.summary', async () => summaryOf(await refresh())),
+        orca.panels.handle('overview.board', async () => current ?? refresh()),
+        orca.panels.handle('overview.prs', async () => readPulls((current ?? await refresh()).spaces, signal)),
+        orca.panels.handle('overview.open', async ({ workspaceId, terminalId }) => {
+          if (terminalId) {
+            const result = await orca.host.call('terminal.focus', { terminalId }).catch(() => null)
+            if (result?.focused) return true
+          }
+          return (await orca.host.call('workspace.open', { workspaceId })).opened
+        }),
+        orca.events.on('agent.status.changed', schedule),
+        orca.events.on('workspace.changed', schedule),
+        orca.events.on('workspace.created', schedule),
+        orca.events.on('workspace.removed', schedule)
+      ]
+      return { dispose() {
+        controller.abort()
+        clearTimeout(timer)
+        for (const h of handles) h.dispose()
+      } }
     }
-    function schedule() {
-      if (timer || signal.aborted) return
-      timer = setTimeout(async () => {
-        timer = undefined
-        if (pending) return schedule()
-        try {
-          await refresh()
-          if (!signal.aborted) orca.panels.post('overview.changed', null)
-        } catch {
-          orca.log('總覽暫時無法更新')
-        }
-      }, 500)
-    }
-    const handles = [
-      orca.panels.handle('overview.summary', async () => summarize((await refresh()).agents)),
-      orca.panels.handle('overview.board', async () => current ?? refresh()),
-      orca.panels.handle('overview.prs', async () => readPulls((current ?? await refresh()).spaces, signal)),
-      orca.panels.handle('overview.open', async ({ workspaceId, terminalId }) => {
-        if (terminalId) {
-          const result = await orca.host.call('terminal.focus', { terminalId }).catch(() => null)
-          if (result?.focused) return true
-        }
-        return (await orca.host.call('workspace.open', { workspaceId })).opened
-      }),
-      orca.events.on('agent.status.changed', schedule),
-      orca.events.on('workspace.changed', schedule),
-      orca.events.on('workspace.created', schedule),
-      orca.events.on('workspace.removed', schedule)
-    ]
-    return { dispose() {
-      controller.abort()
-      clearTimeout(timer)
-      for (const h of handles) h.dispose()
-    } }
   }
 }

@@ -12,6 +12,7 @@ const agents: Board['agents'] = [
 ]
 const board: Board = {
   agents,
+  sites: [{ state: 'site', workspaceId: 'two', title: '品牌網站 / 頁面排版', command: 'vite', port: 5173 }],
   spaces: agents.map(({ workspaceId, title, state }) => ({ workspaceId, title, state, detail: '' })),
   partial: false
 }
@@ -21,7 +22,7 @@ export const scenarios = {
     results: { 'workspace.list': { workspaces: [], truncated: false } },
     requests: {
       'overview.board': board,
-      'overview.summary': { waiting: 1, working: 1, unread: 1 },
+      'overview.summary': { waiting: 1, working: 1, unread: 1, sites: 1 },
       'overview.prs': {
         rows: [{ workspaceId: 'one', title: '#42 結帳流程', detail: '檢查失敗', failing: true }],
         truncated: true

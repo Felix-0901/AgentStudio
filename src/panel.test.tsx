@@ -2,6 +2,7 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import { scenarios as cleanup } from './features/cleanup/fixtures'
 import { scenarios as resources } from './features/resources/fixtures'
+import { scenarios as overview } from './features/overview/fixtures'
 import * as panelModule from './panel'
 
 test('falls back to the first open tab when the selected tab is turned off', async () => {
@@ -27,4 +28,33 @@ test('falls back to the first open tab when the selected tab is turned off', asy
   } finally {
     await panel.unmount()
   }
+})
+
+
+test('標頭四個數字從資源切換到總覽並只顯示所選狀態', async () => {
+  const host = mockHost({ requests: {
+    ...overview['overview-waiting'].requests,
+    'core.features': { overview: true, resources: true, cleanup: false, skills: false, studio: false },
+    'resources.snapshot': resources['resources-busy'].requests['resources.snapshot']
+  } })
+  const panel = await mount(panelModule, { host, persisted: { plugin: { selectedTab: 'resources' } } })
+  try {
+    await panel.settled()
+    assert.deepEqual(panel.errors, [])
+    const buttons = () => panel.findAll({ type: 'Button' }).filter(b => b.props.tooltip)
+    const icons = ['bell', 'check', 'activity', 'globe']
+    assert.deepEqual(buttons().slice(0, 4).map(b => b.props.icon), icons)
+    assert.deepEqual(buttons().slice(0, 4).map(b => b.props.tone), ['warning', 'neutral', 'neutral', 'neutral'])
+    for (const [index, icon] of icons.entries()) {
+      await panel.press(buttons()[index])
+      assert.equal(panel.find({ type: 'Tabs' })?.props.value, 'overview')
+      await panel.post('overview.changed', null)
+      assert.deepEqual(panel.findAll({ type: 'ListItem' }).map(row => row.props.icon), [icon])
+    }
+    await panel.post('overview.summaryChanged', { waiting: 0, working: 0, unread: 0, sites: 0 })
+    assert.deepEqual(buttons().slice(0, 4).map(b => b.text), ['0', '0', '0', '0'])
+    await panel.post('core.featuresChanged', { overview: false, resources: true, cleanup: false, skills: false, studio: false })
+    assert.ok(!buttons().some(b => b.props.icon === 'globe'))
+    assert.deepEqual(panel.errors, [])
+  } finally { await panel.unmount() }
 })

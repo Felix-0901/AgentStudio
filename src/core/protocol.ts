@@ -13,8 +13,9 @@ export interface OverviewSummary {
   working: number
   /** 已完成但使用者還沒看過的 Agent 數（Agent 狀態 done，且所在工作區 Orca 標記為未讀）。 */
   unread: number
-  /** 有開發伺服器（網站）在跑的本機工作區數；與 Agent 狀態分開計算，不計入 working。 */
-  sites: number
+  /** 本機工作區的背景執行列數；與 Agent 狀態分開計算，不計入 working。 */
+  background: number
+  backgroundUnavailable?: boolean
 }
 
 declare module 'orca' {

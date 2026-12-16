@@ -1,22 +1,22 @@
 // Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
 import { atom, Box, Checkbox, Collapsible, EmptyState, Grid, IconButton, List, ListItem, plugin, read, RelativeTime, Row, set, settings, Stack, Text, type PanelContext, type ReadonlyAtom } from 'orca'
 import { compare } from './model'
-import type { Board, Entry, PullList, Site, State, Summary, Target } from './protocol'
+import type { Board, Entry, PullList, Background, State, Summary, Target } from './protocol'
 
 export const summary = atom<Summary | null>(null)
 const board = atom<Board | null>(null)
 const prs = atom<PullList | null | undefined>(undefined)
 const error = atom('')
-export const labels = { waiting: '等你', working: 'Agent 工作中', unread: '完成未讀', site: '網站運行中', idle: '閒置' } as const
-export const icons = { waiting: 'bell', working: 'activity', unread: 'check', site: 'globe', idle: 'pause' } as const
-export const summaryStates = ['waiting', 'unread', 'working', 'site'] as const
+export const labels = { waiting: '等你', working: 'Agent 工作中', unread: '完成未讀', background: '背景執行', idle: '閒置' } as const
+export const icons = { waiting: 'bell', working: 'bot', unread: 'check', background: 'activity', idle: 'pause' } as const
+export const summaryStates = ['waiting', 'unread', 'working', 'background'] as const
 const states = [...summaryStates, 'idle'] as const
 const expanded = atom(false)
-const filters = atom<Record<State, boolean> & { site?: boolean }>('overview.filters',
-  { waiting: true, working: true, unread: true, site: true, idle: false }, { persist: 'plugin' })
+const filters = atom<Record<State, boolean> & { site?: boolean; background?: boolean }>('overview.filters',
+  { waiting: true, working: true, unread: true, background: true, idle: false }, { persist: 'plugin' })
 
 export function focusState(state: typeof summaryStates[number]) {
-  set(filters, { waiting: false, unread: false, working: false, site: false, idle: false, [state]: true })
+  set(filters, { waiting: false, unread: false, working: false, background: false, idle: false, [state]: true })
 }
 
 async function refresh(full: boolean, showBoard = true) {
@@ -73,25 +73,40 @@ async function open({ workspaceId, terminalId }: Target) {
   set(error, ok ? '' : '無法開啟工作區。')
 }
 
-function item(row: Entry | Site, i: number) {
+function item(row: Entry | Background, i: number, hasBackground: boolean) {
+  if (row.state === 'background') {
+    const icon = row.kind === '網站' ? 'globe' : row.kind === '容器' ? 'package' : 'terminal'
+    const name = row.port ? ':' + row.port : row.kind
+    const count = row.kind === '容器' || row.count > 1 ? ' ' + row.count : ''
+    return <ListItem key={'background-' + row.workspaceId + '-' + row.kind} icon={icon} title={row.title}
+      onPress={() => open(row)}>
+      <Row gap="xs">
+        <Text muted size="sm">{name + count}</Text>
+        <Text muted size="sm">· <RelativeTime at={row.startedAt} format="duration" /></Text>
+      </Row>
+    </ListItem>
+  }
   const waiting = row.state === 'waiting'
-  const key = row.state === 'site' ? 'site-' + row.workspaceId : row.terminalId ?? row.workspaceId + '-' + i
-  return <ListItem key={key} icon={icons[row.state]} title={row.title}
-    description={waiting ? [row.detail, row.taskTitle].filter(Boolean).join(' · ') : undefined}
-    onPress={() => open(row)}>
-    <Text muted={!waiting} tone={waiting ? 'warning' : 'neutral'} size="sm">{row.state === 'site' ? ':' + row.port
-      : row.stateStartedAt != null ? <RelativeTime at={row.stateStartedAt} format="duration" /> : '—'}</Text>
+  const long = row.state === 'working' && row.stateStartedAt != null && Date.now() - row.stateStartedAt > 7_200_000
+  const description = waiting ? [row.detail, row.taskTitle].filter(Boolean).join(' · ')
+    : long ? '回合超過 2 小時沒結束' + (hasBackground ? '，工作區還有背景程式' : '') : undefined
+  return <ListItem key={row.terminalId ?? row.workspaceId + '-' + i} icon={icons[row.state]} title={row.title}
+    description={description} onPress={() => open(row)}>
+    <Text muted={!waiting && !long} tone={waiting || long ? 'warning' : 'neutral'} size="sm">
+      {row.stateStartedAt != null ? <RelativeTime at={row.stateStartedAt} format="duration" /> : '—'}
+    </Text>
   </ListItem>
 }
 
 export default function OverviewTab() {
   const data = read(board)
   const links = read(prs)
-  const selected = { site: true, ...read(filters) }
-  const rows = data ? [...data.agents, ...data.sites].sort(compare) : []
+  const { site, background, ...agentFilters } = read(filters)
+  const selected = { ...agentFilters, background: background ?? site ?? true }
+  const rows = data ? [...data.agents, ...data.background].sort(compare) : []
   const visible = rows.filter(row => selected[row.state])
-  const siteIds = new Set(data?.sites.map(row => row.workspaceId))
-  const spaces = data?.spaces.filter(row => selected[row.state] || (selected.site && siteIds.has(row.workspaceId)))
+  const backgroundIds = new Set(data?.background.map(row => row.workspaceId))
+  const spaces = data?.spaces.filter(row => selected[row.state] || (selected.background && backgroundIds.has(row.workspaceId)))
   const failures = links?.rows.filter(row => row.failing).length
   const hidden = states.flatMap(state => {
     if (selected[state]) return []
@@ -109,14 +124,14 @@ export default function OverviewTab() {
     </Row>
     {read(expanded) && <Grid columns={2} gap="xs">
       {states.map(state => <Checkbox key={state} label={labels[state]} checked={selected[state]}
-        onChange={checked => set(filters, { ...read(filters), [state]: checked })} />)}
+        onChange={checked => set(filters, { ...selected, [state]: checked })} />)}
     </Grid>}
     {read(error) && <Text tone="danger">{read(error)}</Text>}
     {data?.partial && <Text muted>部分狀態未取得，計數可能不完整。</Text>}
-    {data?.sitesUnavailable && <Text muted>無法取得網站運行狀態。</Text>}
-    {!data ? !read(error) && <Text muted>讀取中…</Text> : visible.length ? <List>{visible.map(item)}</List>
+    {data?.backgroundUnavailable && <Text muted>無法讀取背景程式</Text>}
+    {!data ? !read(error) && <Text muted>讀取中…</Text> : visible.length ? <List>{visible.map((row, i) => item(row, i, backgroundIds.has(row.workspaceId)))}</List>
       : rows.length ? <EmptyState title="目前篩選沒有符合的項目" description="可勾選其他狀態查看。" />
-      : !data.partial && !data.sitesUnavailable && <EmptyState title="目前沒有 Agent 或網站" />}
+      : !data.partial && !data.backgroundUnavailable && <EmptyState title="目前沒有 Agent 或背景程式" />}
     {links === undefined ? !read(error) && <Text muted>PR 讀取中…</Text>
       : links === null ? <Text tone="danger">無法取得 PR 狀態</Text>
       : !links.rows.length ? <Text muted>{links.truncated ? 'PR 清單不完整' : '沒有待處理的 PR'}</Text>

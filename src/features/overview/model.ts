@@ -1,5 +1,5 @@
 // Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
-import type { Entry, Pull, PullList, Site, State } from './protocol'
+import type { Entry, Pull, PullList, Background, State } from './protocol'
 import type { OverviewSummary } from '../../core/protocol'
 
 export function classify(state?: string, unread = false): State {
@@ -8,12 +8,12 @@ export function classify(state?: string, unread = false): State {
   return state === 'working' ? 'working' : 'idle'
 }
 
-const rank = { waiting: 0, unread: 1, working: 2, site: 3, idle: 4 }
-function started(row: Entry | Site) {
-  return (row.state === 'site' ? row.startedAt : row.stateStartedAt) ?? 0
+const rank = { waiting: 0, unread: 1, working: 2, background: 3, idle: 4 }
+function started(row: Entry | Background) {
+  return (row.state === 'background' ? row.startedAt : row.stateStartedAt) ?? 0
 }
 
-export function compare(a: Entry | Site, b: Entry | Site) {
+export function compare(a: Entry | Background, b: Entry | Background) {
   return rank[a.state] - rank[b.state] || started(b) - started(a) || a.title.localeCompare(b.title)
 }
 
@@ -26,8 +26,8 @@ export function cleanTaskTitle(title: string): string {
   return characters.length > 40 ? characters.slice(0, 39).join('') + '…' : cleaned
 }
 
-export function summarize(entries: Entry[], sites: Site[]): OverviewSummary {
-  const counts = { waiting: 0, working: 0, unread: 0, sites: new Set(sites.map(site => site.workspaceId)).size }
+export function summarize(entries: Entry[], background: Background[]): OverviewSummary {
+  const counts = { waiting: 0, working: 0, unread: 0, background: background.length }
   for (const { state } of entries) if (state !== 'idle') counts[state]++
   return counts
 }

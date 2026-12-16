@@ -5,17 +5,17 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { WorkerFeature } from '../../contracts/feature'
 import type { Board, Entry, PullList, State, Summary } from './protocol'
 import { classify, cleanTaskTitle, compare, pulls, summarize } from './model'
-import { matchSites, siteSampler, workspaceTitle } from './servers'
+import { matchBackground, backgroundSampler, workspaceTitle } from './servers'
 
 function summaryOf(board: Board): Summary {
-  const counts = summarize(board.agents, board.sites)
-  return board.sitesUnavailable ? { ...counts, sitesUnavailable: true } : counts
+  const counts = summarize(board.agents, board.background)
+  return board.backgroundUnavailable ? { ...counts, backgroundUnavailable: true } : counts
 }
 
-async function collect(orca: OrcaWorkerApi, signal: AbortSignal, sample: ReturnType<typeof siteSampler>): Promise<Board> {
+async function collect(orca: OrcaWorkerApi, signal: AbortSignal, sample: ReturnType<typeof backgroundSampler>): Promise<Board> {
   const list = await orca.host.call('workspace.list', { includeStatus: true })
-  const servers = sample()
-  const board: Board = { sites: [], agents: [], spaces: [], partial: list.truncated || !!list.statusTruncated }
+  const background = sample()
+  const board: Board = { background: [], agents: [], spaces: [], partial: list.truncated || !!list.statusTruncated }
   let cursor = 0
   async function lane() {
     while (!signal.aborted && cursor < list.workspaces.length) {
@@ -50,9 +50,9 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal, sample: ReturnT
     }
   }
   await Promise.all(Array.from({ length: 6 }, lane))
-  const result = await servers
-  if (result) board.sites = matchSites(list.workspaces, result)
-  else board.sitesUnavailable = true
+  const result = await background
+  if (result) board.background = matchBackground(list.workspaces, result)
+  else board.backgroundUnavailable = true
   board.agents.sort(compare)
   board.spaces.sort(compare)
   return board
@@ -77,7 +77,7 @@ function readPulls(spaces: Entry[], signal: AbortSignal): Promise<PullList | nul
 
 export const overviewFeature = createOverviewFeature()
 
-export function createOverviewFeature(makeSampler = siteSampler): WorkerFeature {
+export function createOverviewFeature(makeSampler = backgroundSampler): WorkerFeature {
   return {
     id: 'overview',
     settingKey: 'features.overview',
@@ -95,8 +95,8 @@ export function createOverviewFeature(makeSampler = siteSampler): WorkerFeature 
             current = board
             const summary = summaryOf(board)
             if (summary.waiting !== previous?.waiting || summary.working !== previous?.working ||
-                summary.unread !== previous?.unread || summary.sites !== previous?.sites ||
-                board.sitesUnavailable !== previous?.sitesUnavailable) {
+                summary.unread !== previous?.unread || summary.background !== previous?.background ||
+                board.backgroundUnavailable !== previous?.backgroundUnavailable) {
               previous = summary
               orca.panels.post('overview.summaryChanged', summary)
             }

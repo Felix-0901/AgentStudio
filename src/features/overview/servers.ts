@@ -1,35 +1,21 @@
 import { execFile } from 'node:child_process'
-import { classify, parseLsof, parsePs } from '../resources/model'
-import type { Site } from './protocol'
+import { classify, containerOwner, parseDockerPs, parseLsof } from '../resources/model'
+import { BIN } from '../resources/sampler'
+import type { Background } from './protocol'
 
 type Workspace = { id: string; name: string; project?: string | null; path: string; hostId: string | null }
-type Server = { cwd: string; command: string; port: number }
+type Process = { pid: number; ppid: number; elapsed: number; command: string }
+export type Sample = {
+  cwd: string
+  kind: Background['kind']
+  startedAt: number
+  port?: number
+  wrapperPid?: number
+  parents?: number[]
+}
 
 export function workspaceTitle(w: Workspace) {
   return [w.project, w.name].map(part => part?.startsWith('/') ? part.split('/').pop() : part).filter(Boolean).join(' / ').slice(0, 140)
-}
-
-export function matchSites(workspaces: Workspace[], servers: Server[]): Site[] {
-  const roots = workspaces.filter(w => (!w.hostId || w.hostId === 'local') && w.path && w.path !== '/')
-    .map(w => ({ ...w, path: w.path.replace(/\/+$/, '') })).sort((a, b) => b.path.length - a.path.length)
-  const sites = new Map<string, Site>()
-  for (const { cwd, command, port } of servers) {
-    const w = roots.find(root => cwd === root.path || cwd.startsWith(root.path + '/'))
-    if (!w || sites.has(w.id)) continue
-    sites.set(w.id, { state: 'site', workspaceId: w.id, title: workspaceTitle(w), command, port })
-  }
-  return [...sites.values()]
-}
-
-export function shortCommand(command: string) {
-  const [argv0, ...args] = command.trim().split(/\s+/)
-  const runtime = argv0.split('/').pop() ?? ''
-  const executable = /^(node|nodejs|bun|python[\d.]*)$/.test(runtime)
-    ? args.find(arg => !arg.startsWith('-'))?.split('/').pop() : runtime
-  const name = executable?.replace(/\.[cm]?[jt]s$/, '')
-  if (name === 'next-server') return 'next'
-  if (name === 'webpack-dev-server') return 'webpack'
-  return name && /^(vite|next|nest|nodemon|webpack|astro|remix|nuxt|storybook|uvicorn|rails|tsx|serve)$/.test(name) ? name : 'dev'
 }
 
 export function run(file: string, args: string[], signal: AbortSignal, timeout = 4000): Promise<string> {
@@ -44,32 +30,143 @@ export function run(file: string, args: string[], signal: AbortSignal, timeout =
   })
 }
 
-export function siteSampler(signal: AbortSignal, execute = run, now = Date.now) {
+export function elapsedSeconds(value: string) {
+  const m = /^(?:(?:(\d+)-)?(\d{1,2}):)?([0-5]?\d):([0-5]\d)$/.exec(value)
+  if (!m || Number(m[2]) > 23) return NaN
+  return Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3]) * 60 + Number(m[4])
+}
+
+function parseProcesses(text: string) {
+  const processes = new Map<number, Process>()
+  for (const line of text.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(line)
+    if (!m) continue
+    const elapsed = elapsedSeconds(m[3])
+    if (Number.isFinite(elapsed)) processes.set(+m[1], { pid: +m[1], ppid: +m[2], elapsed, command: m[4] })
+  }
+  if (!processes.size) throw new Error('ps unavailable')
+  return processes
+}
+
+function ancestors(process: Process, processes: Map<number, Process>) {
+  const seen = new Set<number>()
+  let parent = processes.get(process.ppid)
+  while (parent && parent.pid !== process.pid && !seen.has(parent.pid)) {
+    seen.add(parent.pid)
+    parent = processes.get(parent.ppid)
+  }
+  return [...seen]
+}
+
+function scriptKind(command: string): Background['kind'] {
+  if (/\bwatch\b|\bnodemon\b|(?:^|\s)-w(?:\s|$)/.test(command)) return '監看'
+  const kind = classify(command)
+  if (kind === 'test' || /\btest\b/.test(command)) return '測試'
+  if (kind === 'build' || /\bbuild\b/.test(command)) return '建置'
+  return '腳本'
+}
+
+export function matchBackground(workspaces: Workspace[], samples: Sample[]): Background[] {
+  const roots = workspaces.filter(w => (!w.hostId || w.hostId === 'local') && w.path && w.path !== '/')
+    .map(w => ({ ...w, path: w.path.replace(/\/+$/, '') })).sort((a, b) => b.path.length - a.path.length)
+  const owner = (dir: string) => roots.find(w => dir === w.path || dir.startsWith(w.path + '/'))
+  const resolver = { rootFor: (dir: string) => owner(dir)?.path ?? null, exists: () => true }
+  const groups = new Map<string, Background>()
+  // A generic child can inherit a more specific package command, but only in the same workspace.
+  const wrappers = new Map<number, { workspaceId: string; kind: Background['kind'] }>()
+  const wrapped = new Map<string, Set<number>>()
+  const matched = samples.flatMap(sample => {
+    const path = sample.kind === '容器'
+      ? containerOwner({ workingDir: sample.cwd, project: '' }, resolver)?.key : sample.cwd
+    const w = path && owner(path)
+    if (!w) return []
+    if (sample.wrapperPid) wrappers.set(sample.wrapperPid, { workspaceId: w.id, kind: sample.kind })
+    const parents = wrapped.get(w.id) ?? new Set<number>()
+    for (const pid of sample.parents ?? []) parents.add(pid)
+    wrapped.set(w.id, parents)
+    return [{ w, sample }]
+  })
+  for (const { w, sample } of matched) {
+    const { wrapperPid, port, startedAt } = sample
+    if (wrapperPid && wrapped.get(w.id)?.has(wrapperPid)) continue
+    let kind = sample.kind
+    for (const parent of sample.parents ?? []) {
+      if (kind !== '腳本') break
+      const wrapper = wrappers.get(parent)
+      if (wrapper?.workspaceId === w.id) kind = wrapper.kind
+    }
+    const key = w.id + ':' + kind
+    const existing = groups.get(key)
+    if (existing) {
+      existing.count++
+      if (startedAt < existing.startedAt) {
+        existing.startedAt = startedAt
+        if (port) existing.port = port
+      }
+    } else {
+      groups.set(key, { workspaceId: w.id, title: workspaceTitle(w), state: 'background',
+        kind, count: 1, startedAt, ...(port ? { port } : {}) })
+    }
+  }
+  return [...groups.values()]
+}
+
+// Docker's Status reports current uptime, unlike RunningFor which measures age since creation.
+function containers(output: string, now: number): Sample[] {
+  const units: Record<string, number> = { second: 1, minute: 60, hour: 3600, day: 86400, week: 604800, month: 2592000, year: 31536000 }
+  return parseDockerPs(output).flatMap(({ workingDir, name: status }) => {
+    const m = /^Up (?:About (?:a|an)|(\d+)) (second|minute|hour|day|week|month|year)s?\b/i.exec(status)
+    if (!m || !workingDir) return []
+    const elapsed = Number(m[1] ?? 1) * units[m[2].toLowerCase()]
+    return elapsed > 60 ? [{ cwd: workingDir, kind: '容器', startedAt: now - elapsed * 1000 }] : []
+  })
+}
+
+export function backgroundSampler(signal: AbortSignal, execute = run, now = Date.now, docker = BIN.docker) {
   let expires = 0
-  let sample: Promise<Server[] | null> | undefined
-  async function scan(): Promise<Server[]> {
+  let sample: Promise<Sample[] | null> | undefined
+  async function scan(): Promise<Sample[]> {
     signal.throwIfAborted()
-    const processes = parsePs(await execute('/bin/ps', ['-Ao', 'pid=,ppid=,time=,rss=,command='], signal))
+    const processes = parseProcesses(await execute('/bin/ps', ['-Ao', 'pid=,ppid=,etime=,command='], signal))
     signal.throwIfAborted()
-    if (!processes.length) throw new Error('ps unavailable')
-    const candidates = processes.filter(p => classify(p.command) === 'dev-server')
-    if (!candidates.length) return []
-    const select = ['-a', '-p', candidates.map(p => p.pid).join(','), '-Fn', '-w']
-    const [dirs, listeners] = await Promise.all([
-      execute('/usr/sbin/lsof', [...select, '-d', 'cwd'], signal),
-      execute('/usr/sbin/lsof', [...select, '-nP', '-iTCP', '-sTCP:LISTEN'], signal)
-    ])
-    signal.throwIfAborted()
-    const cwds = parseLsof(dirs)
-    if (!cwds.size) throw new Error('cwd unavailable')
-    const ports = parseLsof(listeners)
-    return candidates.flatMap(({ pid, command }) => {
-      const cwd = cwds.get(pid)
-      if (!cwd) return []
-      const port = Number(ports.get(pid)?.match(/:(\d+)$/)?.[1])
-      if (!Number.isInteger(port) || port < 1 || port > 65535) return []
-      return [{ cwd, command: shortCommand(command), port }]
+    const at = now()
+    const all = [...processes.values()]
+    const orca = all.find(p => /^\/.*\/Orca\.app\/Contents\/MacOS\/Orca(?:\s|$)/.test(p.command))
+    const candidates = all.flatMap(p => {
+      if (p.elapsed <= 60 || /^(?:\/\S+\/)?(?:ps|lsof|-?(?:zsh|bash|sh|fish))(?:\s|$)/.test(p.command)) return []
+      const kind = classify(p.command)
+      if (['agent', 'mcp', 'shell', 'shared', 'browser'].includes(kind)) return []
+      const parents = ancestors(p, processes)
+      if (orca ? !parents.includes(orca.pid) : kind !== 'dev-server') return []
+      return [{ ...p, parents }]
     })
+    // Use the fourth parseDockerPs column for uptime. Do not request container names.
+    const format = '{{.ID}}\t{{.Label "com.docker.compose.project.working_dir"}}\t\t{{.Status}}'
+    const dockerPs = docker ? execute(docker, ['ps', '--format', format], signal).catch(() => '') : ''
+    const rows: Sample[] = []
+    if (candidates.length) {
+      const select = ['-a', '-p', candidates.map(p => p.pid).join(','), '-Fn', '-w']
+      const [dirs, listeners] = await Promise.all([
+        execute(BIN.lsof, [...select, '-d', 'cwd'], signal),
+        execute(BIN.lsof, [...select, '-nP', '-iTCP', '-sTCP:LISTEN'], signal)
+      ])
+      signal.throwIfAborted()
+      const cwds = parseLsof(dirs)
+      if (!cwds.size) throw new Error('cwd unavailable')
+      const ports = parseLsof(listeners)
+      for (const { pid, command, elapsed, parents } of candidates) {
+        const cwd = cwds.get(pid)
+        if (!cwd) continue
+        const number = Number(ports.get(pid)?.match(/:(\d+)$/)?.[1])
+        const port = number > 0 && number <= 65535 ? number : undefined
+        if (!orca && !port) continue
+        const wrapperPid = !port && /(?:^|[\s/])(?:npm|pnpm|npx|yarn)(?:-cli)?(?:\.[cm]?js)?(?:\s|$)/.test(command) ? pid : undefined
+        rows.push({ cwd, parents, wrapperPid, port, kind: port ? '網站' : scriptKind(command), startedAt: at - elapsed * 1000 })
+      }
+    }
+    const output = await dockerPs
+    signal.throwIfAborted()
+    return rows.concat(containers(output, at))
   }
   return () => {
     if (signal.aborted) return Promise.resolve(null)

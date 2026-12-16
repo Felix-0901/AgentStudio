@@ -11,7 +11,14 @@ const sample: Snapshot = {
     agent: { cpu: 92, memory: 2 ** 29 }, mcp: { cpu: 8, memory: 2 ** 27 },
     'dev-server': { cpu: 10, memory: 2 ** 27 }, docker: { cpu: 10, memory: 2 ** 28 }
   } }, ...['後台', '文件', '測試', '首頁', '監控', '工具'].map((name, index) => ({
-    name, cpu: [4, 20, 9, 35, 2, 60][index], memory: 2 ** 28, groups: {}
+    name, cpu: [4, 20, 9, 35, 2, 60][index], memory: 2 ** 28, groups: [
+      { other: { cpu: 4, memory: 2 ** 28 } },
+      { mcp: { cpu: 20, memory: 2 ** 28 } },
+      {},
+      { 'dev-server': { cpu: 35, memory: 2 ** 28 } },
+      {},
+      { docker: { cpu: 60, memory: 2 ** 28 } }
+    ][index]
   }))],
   warnings: ['部分程序無法取樣', 'Docker 統計未完成'], warming: false
 }
@@ -27,9 +34,9 @@ function scenario(data: Snapshot) {
 }
 export const scenarios = {
   'resources-busy': scenario(sample),
-  'resources-empty': scenario({ ...sample, loads: [], warnings: [] }),
+  'resources-empty': scenario({ ...sample, machines: sample.machines.slice(0, 1), loads: [], warnings: [] }),
   'resources-warming': scenario({
     ...sample, warnings: [], warming: true,
-    loads: sample.loads.map(load => load.name === '工具' ? { ...load, memory: 3 * 2 ** 30 } : load)
+    loads: sample.loads.map(load => load.name === '工具' ? { ...load, memory: 3 * 2 ** 30, groups: { ...load.groups, mcp: { cpu: 0, memory: 3 * 2 ** 30 } } } : load)
   })
 }

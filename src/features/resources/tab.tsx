@@ -1,27 +1,30 @@
-import { atom, Box, Callout, Collapsible, EmptyState, Heading, List, ListItem, plugin, Progress, read, Row, set, Stack, Text, type PanelContext, type ReadonlyAtom } from 'orca'
+import { atom, Box, Callout, Collapsible, EmptyState, Grid, IconButton, List, ListItem, plugin, Progress, read, Row, set, Stack, Text, type IconName, type PanelContext, type ReadonlyAtom } from 'orca'
 import type { Group, Load, Machine, Snapshot, Usage } from './protocol'
 
 const snapshot = atom<Snapshot | null>(null)
 const failed = atom(false)
 
+let lastRequest = 0
+let version = 0
+
+async function refresh() {
+  lastRequest = Date.now()
+  const request = ++version
+  try {
+    const next = await plugin.request('resources.snapshot')
+    if (request !== version) return
+    set(snapshot, next)
+    set(failed, false)
+  } catch {
+    if (request === version) set(failed, true)
+  }
+}
+
 export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>) {
   let enabled = false
   let active = false
-  let lastRequest = 0
-  let version = 0
+  const initialVersion = version
   const visible = () => enabled && !ctx.signal.aborted && read(ctx.visible) && (!selected || read(selected) === 'resources')
-  async function refresh() {
-    lastRequest = Date.now()
-    const request = ++version
-    try {
-      const next = await plugin.request('resources.snapshot')
-      if (request !== version || ctx.signal.aborted) return
-      set(snapshot, next)
-      set(failed, false)
-    } catch {
-      if (request === version && !ctx.signal.aborted) set(failed, true)
-    }
-  }
   function update(changed = false) {
     const next = visible()
     // Keep a visible tab active even when the sampling interval itself is 60 seconds.
@@ -30,7 +33,7 @@ export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>) {
   }
   const timer = setInterval(() => update(), 1000)
   ctx.subscriptions.push(
-    { dispose: () => clearInterval(timer) },
+    { dispose() { clearInterval(timer); version++ } },
     plugin.on('resources.changed', () => update(true)),
     plugin.on('core.featuresChanged', features => {
       enabled = features.resources
@@ -44,7 +47,7 @@ export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>) {
   // The shell resolves the active tab asynchronously from core.features. Check again
   // after that initial request, before waiting for the first visibility timer.
   function initialize(value: boolean) {
-    if (ctx.signal.aborted || version !== 0) return
+    if (ctx.signal.aborted || version !== initialVersion) return
     enabled = value
     update()
   }
@@ -55,7 +58,9 @@ export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>) {
 const names: Record<Group, string> = {
   agent: 'Agent', mcp: 'MCP', 'dev-server': '開發伺服器', docker: 'Docker', other: '其他程序'
 }
-const pressure = { normal: '正常', warning: '偏高', critical: '嚴重' }
+const icons: Record<Group, IconName> = {
+  agent: 'bot', mcp: 'plug', 'dev-server': 'globe', docker: 'package', other: 'folder'
+}
 const percent = (value: number | null) => value === null ? '—' : String(Math.round(value * 10) / 10) + '%'
 function bytes(n: number | null) {
   if (n === null) return '—'
@@ -70,73 +75,77 @@ function compact(graph: string) {
   return graph.replace(/../gu, pair => pair[0] > pair[1] ? pair[0] : pair[1])
 }
 
-function Meter({ label, value, display }: { label: string; value: number | null; display: string }) {
-  return <Row align="center" gap="sm">
-    <Text>{label}</Text>
-    <Box grow>{value !== null && <Progress label={label} labelHidden value={value} />}</Box>
-    <Text>{display}</Text>
-  </Row>
+function Meter({ label, value }: { label: string; value: number | null }) {
+  return <Stack gap="xs">
+    <Row justify="between" align="center" wrap>
+      <Text muted size="xs">{label}</Text>
+      <Text size="md" weight="semibold">{percent(value)}</Text>
+    </Row>
+    {value !== null && <Progress label={label} labelHidden value={value} />}
+  </Stack>
 }
 
-function LocalHost({ m }: { m: Machine }) {
-  const memory = m.used !== null && m.total ? 100 * m.used / m.total : null
-  return <Stack gap="xs">
+function MachineCard({ machine }: { machine: Machine }) {
+  const local = machine.level === 'local'
+  const offline = !local && machine.cpu === null && machine.total === null
+  const memory = local && machine.used !== null && machine.total ? 100 * machine.used / machine.total : null
+  const tone = machine.pressure === 'critical' ? 'danger' : machine.pressure === 'warning' ? 'warning' : undefined
+  const trend = compact(machine.cpuTrend)
+  const memoryTrend = local ? compact(machine.memoryTrend) : ''
+  return <Box border={tone ?? true} background="card" radius="md" padding="sm" gap="xs">
     <Row justify="between" wrap>
-      <Text weight="semibold">{m.name}</Text>
-      {(m.pressure === 'warning' || m.pressure === 'critical') &&
-        <Text tone={m.pressure === 'critical' ? 'danger' : 'warning'}>{'記憶體壓力 ' + pressure[m.pressure]}</Text>}
+      <Text size="sm" weight="semibold">{machine.name}</Text>
+      {tone && <Text size="xs" tone={tone}>{tone === 'danger' ? '壓力嚴重' : '壓力偏高'}</Text>}
     </Row>
-    <Meter label="CPU" value={m.cpu} display={percent(m.cpu)} />
-    <Meter label="記憶體" value={memory} display={bytes(m.used) + ' / ' + bytes(m.total)} />
-    <Collapsible title="趨勢與 Swap" defaultOpen={false}>
-      <Stack gap="xs">
-        <Text muted size="xs">近 30 分鐘 · 每格為兩分鐘峰值 · 右側最新</Text>
-        <Text size="sm">CPU {compact(m.cpuTrend) || '—'}</Text>
-        <Text size="sm">記憶體 {compact(m.memoryTrend) || '—'}</Text>
-        <Text size="sm">Swap 已用 {bytes(m.swap ?? null)}</Text>
-      </Stack>
-    </Collapsible>
-  </Stack>
+    {offline ? <Text muted>離線</Text> : <>
+      <Meter label="CPU" value={machine.cpu} />
+      <Meter label="記憶體" value={memory} />
+      {local && <Text muted size="xs">Swap 已用 {bytes(machine.swap ?? null)}</Text>}
+      {(trend || memoryTrend) && <Text muted size="xs">
+        {[trend && 'CPU ' + trend, memoryTrend && '記憶體 ' + memoryTrend].filter(Boolean).join(' · ')}
+      </Text>}
+    </>}
+  </Box>
 }
 
 function Worktrees({ loads, warming }: { loads: Load[]; warming: boolean }) {
   return <List>{loads.map((load, index) => {
-    const parts = (Object.keys(names) as Group[]).flatMap(key => {
+    const groups = (Object.keys(names) as Group[]).flatMap(key => {
       const group = load.groups[key]
-      return group ? [names[key] + ' ' + usage(group, warming && key !== 'docker')] : []
-    })
-    return <ListItem key={index} title={load.name} icon={load.groups['dev-server'] ? 'globe' : 'folder'}
+      return group ? [{ key, ...group }] : []
+    }).sort((a, b) => warming ? b.memory - a.memory : b.cpu - a.cpu || b.memory - a.memory)
+    const parts = groups.map(group => names[group.key] + ' ' + usage(group, warming && group.key !== 'docker'))
+    return <ListItem key={index} title={load.name} icon={groups[0] ? icons[groups[0].key] : 'folder'}
       description={parts.join(' · ') || '未偵測到程序或容器'}>
-      <Text muted>{warming ? bytes(load.memory) : 'CPU ' + percent(load.cpu)}</Text>
+      <Text muted size="sm">{warming ? bytes(load.memory) : percent(load.cpu)}</Text>
     </ListItem>
   })}</List>
 }
 
 export default function ResourcesTab() {
   const data = read(snapshot)
-  if (read(failed)) return <Text tone="danger">暫時無法讀取資源</Text>
-  if (!data) return <Text muted>正在取樣…</Text>
-  const sorted = [...data.loads].sort((a, b) => data.warming
+  const error = read(failed)
+  const sorted = data ? [...data.loads].sort((a, b) => data.warming
     ? b.memory - a.memory
-    : b.cpu - a.cpu || b.memory - a.memory)
-  const remotes = data.machines.filter(m => m.level === 'basic')
+    : b.cpu - a.cpu || b.memory - a.memory) : []
   return <Stack gap="md">
-    {data.machines.filter(m => m.level === 'local').map(m => <LocalHost key={m.name} m={m} />)}
-    {remotes.length > 0 && <List>{remotes.map(m =>
-      <ListItem key={m.name} title={m.name} icon="cloud">
-        <Text muted>{m.cpu !== null ? 'CPU ' + percent(m.cpu) : m.total ? 'CPU —' : '無法連線'}</Text>
-      </ListItem>
-    )}</List>}
-    {data.warnings.length > 0 && <Callout tone="warning" icon="warning">
+    {!error && data && <Grid columns={data.machines.length > 1 ? 2 : 1} gap="sm">
+      {data.machines.map(m => <MachineCard key={m.name} machine={m} />)}
+    </Grid>}
+    {!error && !!data?.warnings.length && <Callout tone="warning" icon="warning">
       <Stack gap="xs">{data.warnings.map(message => <Text key={message}>{message}</Text>)}</Stack>
     </Callout>}
-    <Heading level={2}>最吃資源的工作區</Heading>
-    {data.warming && <Text muted size="xs">正在計算程序 CPU，暫依記憶體排序。</Text>}
-    {!sorted.length ? <EmptyState title="尚無工作區用量" /> : <>
-      <Worktrees loads={sorted.slice(0, 3)} warming={data.warming} />
-      {sorted.length > 3 && <Collapsible title={`其他 ${sorted.length - 3} 個`} defaultOpen={false}>
-        <Worktrees loads={sorted.slice(3)} warming={data.warming} />
-      </Collapsible>}
-    </>}
+    <Row justify="between" align="center">
+      <Text muted size="xs">{data?.warming && !error ? '工作區 · 記憶體（CPU 暖機中）' : '工作區 · CPU'}</Text>
+      <IconButton icon="refresh" label="重新整理資源" variant="ghost" size="sm" onPress={refresh} />
+    </Row>
+    {error ? <Text tone="danger">暫時無法讀取資源</Text>
+      : !data ? <Text muted>正在取樣…</Text>
+      : !sorted.length ? <EmptyState title="尚無工作區用量" /> : <>
+        <Worktrees loads={sorted.slice(0, 5)} warming={data.warming} />
+        {sorted.length > 5 && <Collapsible title={`其他 ${sorted.length - 5} 個`} defaultOpen={false}>
+          <Worktrees loads={sorted.slice(5)} warming={data.warming} />
+        </Collapsible>}
+      </>}
   </Stack>
 }

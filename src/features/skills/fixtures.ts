@@ -1,5 +1,5 @@
 import type { Usage } from './protocol'
-function scenario(rows: Usage[]) {
+function scenario(rows: Usage[], partial = false) {
   return {
     persisted: { plugin: { selectedTab: 'skills' } },
     requests: {
@@ -10,7 +10,7 @@ function scenario(rows: Usage[]) {
         cleanup: false,
         studio: false
       },
-      'skills.snapshot': { rows, projects: ['範例專案'], partial: false, pending: false }
+      'skills.snapshot': { rows, projects: ['範例專案'], partial, pending: false }
     }
   }
 }
@@ -47,5 +47,5 @@ export const scenarios = {
       last: 0
     },
     { ai: 'Gemini', kind: 'mcp', name: 'docs', project: '', tokens: null, count: 0, projects: [], last: 0 }
-  ])
+  ], true)
 }

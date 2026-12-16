@@ -1,5 +1,5 @@
 // Adapted from brodesigns/orca-session-check @ bb2f77a243cbace5cd3ef120475c281a67b925ae (MIT, licenses/session-check.txt)
-import { atom, Callout, Collapsible, EmptyState, IconButton, List, ListItem, plugin, read, RelativeTime, Row, set, settings, Stack, Text, type IconName, type PanelContext, type ReadonlyAtom } from 'orca'
+import { atom, Button, Callout, EmptyState, Grid, IconButton, List, ListItem, plugin, read, RelativeTime, Row, set, settings, Stack, Text, type PanelContext, type ReadonlyAtom } from 'orca'
 import type { Scan, Session } from './protocol'
 
 const data = atom<Scan | null>(null)
@@ -63,59 +63,102 @@ async function open(workspaceId: string) {
   set(error, ok ? '' : '無法開啟工作區。')
 }
 
-const isSecretReason = (reason: string) => reason.startsWith('疑似機密')
+const categories = {
+  secret: { icon: 'warning', label: '疑似機密' },
+  dirty: { icon: 'edit', label: '未提交' },
+  ahead: { icon: 'upload', label: '未推送（含無上游）' },
+  running: { icon: 'activity', label: '還在跑' },
+  clean: { icon: 'check', label: '已乾淨' }
+} as const
+type Category = keyof typeof categories
+const selection = atom<Category | null>(null)
 
-function issue(reason: string): { icon: IconName; tone?: 'danger'; priority: number } {
-  if (isSecretReason(reason)) return { icon: 'warning', tone: 'danger', priority: 0 }
-  if (reason === 'Git 狀態未知') return { icon: 'info', tone: 'danger', priority: 1 }
-  if (reason.endsWith('未提交')) return { icon: 'edit', priority: 2 }
-  if (reason.endsWith('未推送') || reason === '未推送數未知') return { icon: 'upload', priority: 3 }
-  return { icon: 'info', priority: 4 }
+// These formats come from reasons() in git.ts.
+const dirtyReason = /^(\d+) 個檔案未提交$/
+const aheadReason = /^(\d+) 筆未推送$/
+
+function category(reason: string): Category | null {
+  if (reason.startsWith('疑似機密')) return 'secret'
+  if (dirtyReason.test(reason)) return 'dirty'
+  if (aheadReason.test(reason) || reason === '未推送數未知') return 'ahead'
+  return null
 }
 
-function rowsList(rows: Session[], running = false) {
+function priority(reason: string) {
+  const kind = category(reason)
+  if (kind === 'secret') return 0
+  if (reason === 'Git 狀態未知') return 1
+  if (kind === 'dirty') return 2
+  if (kind === 'ahead') return 3
+  return 4
+}
+
+function rowsList(rows: Session[], running: boolean) {
   return <List>{rows.map(row => {
-    const reasons = [...row.reasons].sort((a, b) => issue(a).priority - issue(b).priority)
+    const reasons = [...row.reasons].sort((a, b) => priority(a) - priority(b))
     if (row.agent === 'unknown') reasons.push('Agent 狀態未知')
-    const main = reasons[0]
-    const primary = main ? issue(main) : null
+    const main = reasons[0] ?? ''
+    const kind = category(main)
     const activity = row.agent === 'waiting' ? 'Agent 等你' : row.agent === 'working' ? 'Agent 工作中' : null
-    const details = [...(running ? reasons : reasons.slice(1)), ...row.secrets]
+    const secrets = row.secrets.map(path => path.slice(path.lastIndexOf('/') + 1))
+    const value = running ? activity
+      : kind === 'secret' ? secrets[0] ?? main
+      : kind === 'dirty' ? dirtyReason.exec(main)![1] + ' 檔'
+      : kind === 'ahead' && aheadReason.test(main) ? aheadReason.exec(main)![1] + ' 筆'
+      : main
+    const tone = running ? row.agent === 'waiting' ? 'warning' : undefined
+      : kind === 'secret' || main === 'Git 狀態未知' ? 'danger' : undefined
+    const details = [...(running ? reasons : reasons.slice(1)), ...secrets.slice(kind === 'secret' ? 1 : 0)]
     if (!running && activity) details.push(activity)
     return <ListItem key={row.workspaceId} title={row.title}
-      icon={running ? 'activity' : primary?.icon ?? 'check'}
+      icon={running ? 'activity' : kind ? categories[kind].icon : main ? 'info' : 'check'}
       description={details.join(' · ') || undefined} onPress={() => open(row.workspaceId)}>
-      {running ? <Text tone={row.agent === 'waiting' ? 'warning' : undefined} muted={row.agent !== 'waiting'}>{activity}</Text>
-        : primary && <Text tone={primary.tone} muted={!primary.tone}>{main}</Text>}
+      {value && <Text size="sm" tone={tone} muted={!tone}>{value}</Text>}
     </ListItem>
   })}</List>
 }
 
 export default function CleanupTab() {
   const scan = read(data)
-  const running: Session[] = []
+  const selected = read(selection)
+  const groups: Record<Category, Session[]> = { secret: [], dirty: [], ahead: [], running: [], clean: [] }
   const needsAttention: Session[] = []
-  const clean: Session[] = []
   for (const row of scan?.rows ?? []) {
     const active = row.agent === 'waiting' || row.agent === 'working'
-    if (active && !row.reasons.some(isSecretReason)) running.push(row)
-    else if (row.reasons.length || row.agent === 'unknown') needsAttention.push(row)
-    else clean.push(row)
+    const issues = new Set(row.reasons.map(category))
+    if (active && !issues.has('secret')) groups.running.push(row)
+    else if (row.reasons.length || row.agent === 'unknown') {
+      needsAttention.push(row)
+      for (const kind of issues) if (kind) groups[kind].push(row)
+    } else groups.clean.push(row)
   }
+  const rows = selected ? groups[selected] : needsAttention
   return <Stack gap="md">
+    {scan && <Grid columns={5} gap="xs">
+      {(Object.keys(categories) as Category[]).map(kind => {
+        const count = groups[kind].length
+        return <Button key={kind} icon={categories[kind].icon} tooltip={categories[kind].label}
+          variant={selected === kind ? 'solid' : 'outline'} size="sm" disabled={!count}
+          tone={kind === 'secret' && count ? 'danger' : undefined}
+          onPress={() => set(selection, selected === kind ? null : kind)}>{count}</Button>
+      })}
+    </Grid>}
     <Row justify="between" align="center">
-      {scan ? <Text>{`${needsAttention.length} 個要處理 · `}<RelativeTime at={scan.at} /></Text>
+      {scan ? <Text muted size="xs">{`${needsAttention.length} 個要處理 · `}<RelativeTime at={scan.at} /></Text>
         : <Text muted>{read(error) ? '收尾檢查' : '正在檢查工作樹…'}</Text>}
       <IconButton icon="refresh" label="重新檢查" variant="ghost" size="sm" disabled={read(busy)} onPress={refresh} />
     </Row>
     {read(error) && <Text tone="danger">{read(error)}</Text>}
     {scan && <Stack gap="sm">
       {scan.truncated && <Callout tone="warning" icon="warning">清單不完整</Callout>}
-      {!scan.rows.length ? (!scan.truncated && <EmptyState title="目前沒有工作樹" />) : <>
-        {!!needsAttention.length && rowsList(needsAttention)}
-        <Collapsible title={`還在跑 ${running.length} 個`} defaultOpen={false}>{rowsList(running, true)}</Collapsible>
-        <Collapsible title={`已乾淨 ${clean.length} 個`} defaultOpen={false}>{rowsList(clean)}</Collapsible>
-      </>}
+      {rows.length ? rowsList(rows, selected === 'running')
+        : selected ? <EmptyState title="目前分類沒有符合的工作區">
+          <Button icon="close" size="sm" variant="outline" onPress={() => set(selection, null)}>取消篩選</Button>
+        </EmptyState>
+        : !scan.truncated && <EmptyState title={scan.rows.length ? '目前沒有待處理的工作區' : '目前沒有工作樹'} />}
+      {!selected && scan.rows.length > 0 && <Text muted size="xs">
+        {`還有 ${groups.running.length} 個還在跑、${groups.clean.length} 個已乾淨`}
+      </Text>}
     </Stack>}
   </Stack>
 }

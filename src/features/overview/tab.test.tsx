@@ -2,12 +2,14 @@
 import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import type { FeatureHandle } from '../../contracts/feature'
 import { classify, cleanTaskTitle, compare, isDispatched, pulls, summarize } from './model'
+import { dispatchSampler, matchesDispatch } from './dispatched'
 import { createOverviewFeature } from './worker'
 import { matchBackground, run, elapsedSeconds, backgroundSampler } from './servers'
 import OverviewTab, { setupTab } from './tab'
 import { scenarios } from './fixtures'
 
-const overviewFeature = createOverviewFeature(() => async () => [])
+const noDispatch = () => async () => new Map()
+const overviewFeature = createOverviewFeature(() => async () => [], noDispatch)
 
 test('等你排在工作中與閒置前，摘要按 Agent 計數', () => {
   const rows = ['done', 'working', 'blocked', 'waiting', 'idle'].map(state => ({
@@ -277,7 +279,7 @@ test('無法讀取監聽埠或程序時回報缺資料', async () => {
 test('網站單獨變動與偵測失敗都更新標頭，Agent 清單不受影響', async () => {
   let handle: FeatureHandle
   let servers: import('./servers').Sample[] | null = []
-  const feature = createOverviewFeature(() => async () => servers)
+  const feature = createOverviewFeature(() => async () => servers, noDispatch)
   const host = mockHost({ results: {
     'workspace.list': { workspaces: [{ id: 'one', name: '商店', kind: 'worktree', path: '/w', branch: 'main', hostId: 'local' }], truncated: false },
     'agents.list': { agents: [{ state: 'working', terminalId: null, title: '測試', agent: 'codex', stateStartedAt: 1 }] }
@@ -519,5 +521,62 @@ test('lsof cwd 空白時摘要和清單都標記背景不可讀', async () => {
   try {
     assert.equal((await worker.request('overview.summary')).backgroundUnavailable, true)
     assert.equal((await worker.request('overview.board')).backgroundUnavailable, true)
+  } finally { await worker.deactivate() }
+})
+
+const cliAgent = {
+  hostId: 'local', worktreeId: 'repo::/work', agent: 'Claude', state: 'working',
+  title: '【子代理】私密任務', lastAssistantMessage: '私密回覆'
+}
+
+test('CLI 只配對本機同路徑與同類型，混合群組須由原始狀態唯一確定標記', async () => {
+  const personal = { ...cliAgent, title: '一般工作' }
+  const agents = [
+    cliAgent, { ...cliAgent, agent: 'CLAUDE' }, { ...personal, state: 'done' },
+    { ...cliAgent, state: 'blocked' }, { ...personal, state: 'waiting' },
+    { ...cliAgent, agent: 'codex' }, { ...personal, agent: 'codex' },
+    { ...cliAgent, agent: 'other', hostId: 'ssh:test' },
+    { ...personal, agent: 'manual' }, { ...personal, agent: 'manual', state: 'done' }
+  ]
+  const groups = await dispatchSampler(new AbortController().signal,
+    async () => JSON.stringify({ ok: true, result: { agents } }))()
+  const local = { path: '/work', hostId: 'local' }
+  assert.deepEqual(['working', 'done', 'blocked', 'waiting', 'unknown'].map(state =>
+    matchesDispatch(groups, local, 'claude', state)), [true, false, true, false, false])
+  for (const agent of ['codex', 'other', 'manual', null]) {
+    assert.equal(matchesDispatch(groups, local, agent, 'working'), false)
+  }
+  assert.equal(matchesDispatch(groups, { ...local, path: '/work/sub' }, 'claude', 'working'), false)
+  assert.equal(matchesDispatch(groups, { ...local, hostId: 'ssh:test' }, 'claude', 'working'), false)
+})
+
+test('沒有 host 標題也能標記整組派工，CLI 私密內容不傳到面板，12 秒後失敗即清除標記', async () => {
+  let handle: FeatureHandle
+  let now = 0
+  let reads = 0
+  const feature = createOverviewFeature(() => async () => [], signal => dispatchSampler(signal, async () => {
+    if (++reads > 1) throw new Error('CLI unavailable')
+    return JSON.stringify({ ok: true, result: { agents: [cliAgent, { ...cliAgent, state: 'done' }] } })
+  }, () => now))
+  const host = mockHost({ results: {
+    'workspace.list': { workspaces: [{ id: 'one', name: '工作', kind: 'worktree', path: '/work', branch: null, hostId: null }], truncated: false },
+    'agents.list': { agents: (['working', 'waiting'] as const).map(state => ({
+      title: null, task: null, terminalId: null, state, stateStartedAt: 1, agent: 'claude'
+    })) }
+  } })
+  const worker = await mountWorker({
+    default: async orca => { handle = await feature.start(orca) },
+    deactivate: () => handle.dispose()
+  }, { host })
+  try {
+    assert.equal(reads, 0)
+    for (now of [0, 11_999, 12_000]) {
+      await worker.request('overview.summary')
+      const board = await worker.request('overview.board')
+      assert.deepEqual(board.agents.map(a => a.dispatched), now < 12_000 ? [true, true] : [false, false])
+      assert.equal(board.partial, false)
+      assert.equal(JSON.stringify(board).includes('私密'), false)
+      assert.equal(reads, now < 12_000 ? 1 : 2)
+    }
   } finally { await worker.deactivate() }
 })

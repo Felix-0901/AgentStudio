@@ -5,6 +5,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { WorkerFeature } from '../../contracts/feature'
 import type { Board, Entry, PullList, State, Summary } from './protocol'
 import { classify, cleanTaskTitle, compare, isDispatched, pulls, summarize } from './model'
+import { dispatchSampler, matchesDispatch } from './dispatched'
 import { matchBackground, backgroundSampler, workspaceTitle } from './servers'
 
 function summaryOf(board: Board): Summary {
@@ -12,9 +13,11 @@ function summaryOf(board: Board): Summary {
   return board.backgroundUnavailable ? { ...counts, backgroundUnavailable: true } : counts
 }
 
-async function collect(orca: OrcaWorkerApi, signal: AbortSignal, sample: ReturnType<typeof backgroundSampler>): Promise<Board> {
+async function collect(orca: OrcaWorkerApi, signal: AbortSignal,
+  sample: ReturnType<typeof backgroundSampler>, sampleDispatch: ReturnType<typeof dispatchSampler>): Promise<Board> {
   const list = await orca.host.call('workspace.list', { includeStatus: true })
   const background = sample()
+  const dispatch = list.workspaces.some(w => w.hostId == null || w.hostId === 'local') ? sampleDispatch() : undefined
   const board: Board = { background: [], agents: [], spaces: [], partial: list.truncated || !!list.statusTruncated }
   let cursor = 0
   async function lane() {
@@ -29,6 +32,7 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal, sample: ReturnT
       board.spaces.push(space)
       try {
         const { agents } = await orca.host.call('agents.list', { workspaceId: w.id })
+        const groups = await dispatch
         const states = new Set<State>()
         for (const a of agents) {
           const state = classify(a.state, w.status?.unread)
@@ -37,7 +41,8 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal, sample: ReturnT
           board.agents.push({
             workspaceId: w.id, terminalId: a.terminalId, state, title,
             detail: a.agent || 'Agent', stateStartedAt: a.stateStartedAt,
-            taskTitle: cleanTaskTitle(rawTitle), dispatched: isDispatched(rawTitle)
+            taskTitle: cleanTaskTitle(rawTitle),
+            dispatched: isDispatched(rawTitle) || (!!groups && matchesDispatch(groups, w, a.agent, a.state))
           })
         }
         if (states.has('waiting')) space.state = 'waiting'
@@ -59,7 +64,7 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal, sample: ReturnT
   return board
 }
 
-// The host API has no linked PRs. Keep the CLI out of the agent event and summary paths.
+// The host API has no linked PRs. Keep the PR lookup out of the agent event and summary paths.
 function readPulls(spaces: Entry[], signal: AbortSignal): Promise<PullList | null> {
   if (!spaces.length) return Promise.resolve({ rows: [], truncated: false })
   return new Promise(resolve => {
@@ -78,7 +83,7 @@ function readPulls(spaces: Entry[], signal: AbortSignal): Promise<PullList | nul
 
 export const overviewFeature = createOverviewFeature()
 
-export function createOverviewFeature(makeSampler = backgroundSampler): WorkerFeature {
+export function createOverviewFeature(makeSampler = backgroundSampler, makeDispatchSampler = dispatchSampler): WorkerFeature {
   return {
     id: 'overview',
     settingKey: 'features.overview',
@@ -86,12 +91,13 @@ export function createOverviewFeature(makeSampler = backgroundSampler): WorkerFe
       const controller = new AbortController()
       const { signal } = controller
       const sample = makeSampler(signal)
+      const sampleDispatch = makeDispatchSampler(signal)
       let current: Board | undefined
       let previous: Summary | undefined
       let pending: Promise<Board> | undefined
       let timer: ReturnType<typeof setTimeout> | undefined
       function refresh() {
-        return pending ??= collect(orca, signal, sample).then(board => {
+        return pending ??= collect(orca, signal, sample, sampleDispatch).then(board => {
           if (!signal.aborted) {
             current = board
             const summary = summaryOf(board)

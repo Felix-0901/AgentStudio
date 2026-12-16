@@ -5,7 +5,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { WorkerFeature } from '../../contracts/feature'
 import type { Board, Entry, PullList, State, Summary } from './protocol'
 import { classify, cleanTaskTitle, compare, isDispatched, pulls, summarize } from './model'
-import { dispatchSampler, matchesDispatch } from './dispatched'
+import { dispatchSampler, hostCounts, matchesDispatch } from './dispatched'
 import { matchBackground, backgroundSampler, workspaceTitle } from './servers'
 
 function summaryOf(board: Board): Summary {
@@ -19,6 +19,8 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal,
   const background = sample()
   const dispatch = list.workspaces.some(w => w.hostId == null || w.hostId === 'local') ? sampleDispatch() : undefined
   const board: Board = { background: [], agents: [], spaces: [], partial: list.truncated || !!list.statusTruncated }
+  const host = hostCounts()
+  const candidates: { entry: Entry; workspace: typeof list.workspaces[number]; agent: string | null; state: string }[] = []
   let cursor = 0
   async function lane() {
     while (!signal.aborted && cursor < list.workspaces.length) {
@@ -32,18 +34,20 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal,
       board.spaces.push(space)
       try {
         const { agents } = await orca.host.call('agents.list', { workspaceId: w.id })
-        const groups = await dispatch
         const states = new Set<State>()
         for (const a of agents) {
           const state = classify(a.state, w.status?.unread)
           const rawTitle = a.task?.title || a.title || ''
           states.add(state)
-          board.agents.push({
+          const entry: Entry = {
             workspaceId: w.id, terminalId: a.terminalId, state, title,
             detail: a.agent || 'Agent', stateStartedAt: a.stateStartedAt,
             taskTitle: cleanTaskTitle(rawTitle),
-            dispatched: isDispatched(rawTitle) || (!!groups && matchesDispatch(groups, w, a.agent, a.state))
-          })
+            dispatched: isDispatched(rawTitle)
+          }
+          board.agents.push(entry)
+          host.add(w, a.agent, a.state)
+          candidates.push({ entry, workspace: w, agent: a.agent, state: a.state })
         }
         if (states.has('waiting')) space.state = 'waiting'
         else if (space.state === 'idle') {
@@ -56,7 +60,13 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal,
     }
   }
   await Promise.all(Array.from({ length: 6 }, lane))
-  const result = await background
+  const [result, groups] = await Promise.all([background, dispatch])
+  // An event during host enumeration can invalidate even a completed CLI read.
+  if (groups && dispatch && sampleDispatch.isCurrent(dispatch)) {
+    for (const { entry, workspace, agent, state } of candidates) {
+      entry.dispatched ||= matchesDispatch(groups, host.counts, workspace, agent, state)
+    }
+  }
   if (result) board.background = matchBackground(list.workspaces, result)
   else board.backgroundUnavailable = true
   board.agents.sort(compare)
@@ -111,6 +121,10 @@ export function createOverviewFeature(makeSampler = backgroundSampler, makeDispa
           return board
         }).finally(() => { pending = undefined })
       }
+      function invalidate() {
+        sampleDispatch.invalidate()
+        schedule()
+      }
       function schedule() {
         if (timer || signal.aborted) return
         // Only a visible panel requests a fresh summary and triggers ps/lsof.
@@ -131,10 +145,10 @@ export function createOverviewFeature(makeSampler = backgroundSampler, makeDispa
           }
           return (await orca.host.call('workspace.open', { workspaceId })).opened
         }),
-        orca.events.on('agent.status.changed', schedule),
-        orca.events.on('workspace.changed', schedule),
-        orca.events.on('workspace.created', schedule),
-        orca.events.on('workspace.removed', schedule)
+        orca.events.on('agent.status.changed', invalidate),
+        orca.events.on('workspace.changed', invalidate),
+        orca.events.on('workspace.created', invalidate),
+        orca.events.on('workspace.removed', invalidate)
       ]
       return { dispose() {
         controller.abort()

@@ -2,13 +2,13 @@
 import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import type { FeatureHandle } from '../../contracts/feature'
 import { classify, cleanTaskTitle, compare, isDispatched, pulls, summarize } from './model'
-import { dispatchSampler, matchesDispatch } from './dispatched'
+import { dispatchSampler, hostCounts, matchesDispatch } from './dispatched'
 import { createOverviewFeature } from './worker'
 import { matchBackground, run, elapsedSeconds, backgroundSampler } from './servers'
 import OverviewTab, { setupTab } from './tab'
 import { scenarios } from './fixtures'
 
-const noDispatch = () => async () => new Map()
+const noDispatch = (signal: AbortSignal) => dispatchSampler(signal, async () => '{"ok":false}')
 const overviewFeature = createOverviewFeature(() => async () => [], noDispatch)
 
 test('等你排在工作中與閒置前，摘要按 Agent 計數', () => {
@@ -541,13 +541,16 @@ test('CLI 只配對本機同路徑與同類型，混合群組須由原始狀態�
   const groups = await dispatchSampler(new AbortController().signal,
     async () => JSON.stringify({ ok: true, result: { agents } }))()
   const local = { path: '/work', hostId: 'local' }
+  const host = hostCounts()
+  for (const row of agents) host.add(local, row.agent, row.state)
+  for (const row of agents) host.add({ ...local, path: '/work/sub' }, row.agent, row.state)
   assert.deepEqual(['working', 'done', 'blocked', 'waiting', 'unknown'].map(state =>
-    matchesDispatch(groups, local, 'claude', state)), [true, false, true, false, false])
+    matchesDispatch(groups, host.counts, local, 'claude', state)), [true, false, true, false, false])
   for (const agent of ['codex', 'other', 'manual', null]) {
-    assert.equal(matchesDispatch(groups, local, agent, 'working'), false)
+    assert.equal(matchesDispatch(groups, host.counts, local, agent, 'working'), false)
   }
-  assert.equal(matchesDispatch(groups, { ...local, path: '/work/sub' }, 'claude', 'working'), false)
-  assert.equal(matchesDispatch(groups, { ...local, hostId: 'ssh:test' }, 'claude', 'working'), false)
+  assert.equal(matchesDispatch(groups, host.counts, { ...local, path: '/work/sub' }, 'claude', 'working'), false)
+  assert.equal(matchesDispatch(groups, host.counts, { ...local, hostId: 'ssh:test' }, 'claude', 'working'), false)
 })
 
 test('沒有 host 標題也能標記整組派工，CLI 私密內容不傳到面板，12 秒後失敗即清除標記', async () => {
@@ -578,5 +581,62 @@ test('沒有 host 標題也能標記整組派工，CLI 私密內容不傳到面�
       assert.equal(JSON.stringify(board).includes('私密'), false)
       assert.equal(reads, now < 12_000 ? 1 : 2)
     }
+  } finally { await worker.deactivate() }
+})
+
+test('兩端路徑統一 NFC 並移除尾斜線，總數或混合群組的狀態筆數不符時不套用', async () => {
+  const local = { path: '/café/', hostId: 'local' }
+  const row = { ...cliAgent, worktreeId: 'repo::/cafe\u0301//' }
+  const read = (agents: typeof row[]) => dispatchSampler(new AbortController().signal,
+    async () => JSON.stringify({ ok: true, result: { agents } }))()
+  const host = hostCounts()
+  host.add(local, 'claude', 'working')
+  const one = await read([row])
+  assert.equal(matchesDispatch(one, host.counts, local, 'Claude', 'working'), true)
+  host.add({ ...local, path: '/cafe\u0301' }, 'CLAUDE', 'working')
+  assert.equal(matchesDispatch(one, host.counts, local, 'Claude', 'working'), false)
+  const mixed = await read([row, { ...row, state: 'done', title: '一般工作' }])
+  assert.equal(matchesDispatch(mixed, host.counts, local, 'Claude', 'working'), false)
+})
+
+test('快取期間狀態互換，事件只清除快取，下一次收集才重新配對', async () => {
+  let handle: FeatureHandle
+  let reads = 0
+  let swapped = false
+  const feature = createOverviewFeature(() => async () => [], signal => dispatchSampler(signal, async () => {
+    reads++
+    const agents = [
+      { ...cliAgent, state: swapped ? 'done' : 'working' },
+      { ...cliAgent, title: '一般工作', state: swapped ? 'working' : 'done' }
+    ]
+    return JSON.stringify({ ok: true, result: { agents } })
+  }, () => 0))
+  const agent = { title: null, terminalId: null, agent: 'claude', stateStartedAt: 1 }
+  const host = mockHost({ results: {
+    'workspace.list': { workspaces: [{ id: 'one', name: '工作', kind: 'worktree', path: '/work', branch: null, hostId: 'local' }], truncated: false },
+    'agents.list': { agents: [{ ...agent, state: 'working' }, { ...agent, state: 'done' }] }
+  } })
+  const worker = await mountWorker({
+    default: async orca => { handle = await feature.start(orca) },
+    deactivate: () => handle.dispose()
+  }, { host })
+  const flags = async () => {
+    await worker.request('overview.summary')
+    return (await worker.request('overview.board')).agents.map(a => a.dispatched)
+  }
+  try {
+    assert.deepEqual(await flags(), [true, false])
+    swapped = true
+    host.respond('agents.list', { agents: [{ ...agent, state: 'done' }, { ...agent, state: 'working' }] })
+    await worker.emit('agent.status.changed', { workspaceId: 'one', paneKey: 'pane', receivedAt: 1, state: 'done' })
+    assert.equal(reads, 1)
+    assert.deepEqual(await flags(), [false, true])
+    assert.equal(reads, 2)
+    await worker.emit('workspace.changed', { context: null })
+    assert.equal(reads, 2)
+    assert.deepEqual(await flags(), [false, true])
+    assert.equal(reads, 3)
+    host.respond('agents.list', { agents: [{ ...agent, state: 'working' }, { ...agent, state: 'done' }, { ...agent, state: 'done' }] })
+    assert.deepEqual(await flags(), [false, false, false])
   } finally { await worker.deactivate() }
 })

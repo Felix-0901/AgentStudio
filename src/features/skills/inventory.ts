@@ -1,6 +1,6 @@
 // Adapted from brodesigns/orca-skill-usage @ 1594dd4de82d9756bdf09886406d0299a19ce433 (MIT, licenses/skill-usage.txt)
 import { constants } from 'node:fs'
-import { open, readdir, realpath } from 'node:fs/promises'
+import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AI, Item, Kind } from './protocol'
 
@@ -36,15 +36,48 @@ export async function names(path: string) {
 export async function inventory(home: string, roots: Map<string, string>, signal: AbortSignal) {
   const items = new Map<string, Item>()
   let partial = false
+  const canonicalHome = await realpath(home)
+  // Resolve linked directories as well as leaves, then still use O_NOFOLLOW on open.
+  // Plain workspace files can live outside home. Linked targets must stay inside.
+  async function safe(path: string) {
+    try {
+      const actual = await realpath(path)
+      if (
+        actual === canonicalHome ||
+        actual.startsWith(canonicalHome + '/') ||
+        (actual === path && !path.startsWith(home + '/'))
+      )
+        return actual
+      partial = true
+    } catch (error) {
+      const code = (error as { code?: string }).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        if (
+          await lstat(path).then(
+            (s) => s.isSymbolicLink(),
+            () => false
+          )
+        )
+          partial = true
+      } else partial = true
+    }
+    return null
+  }
   let budget = 32 * 1024 ** 2
   const deadline = Date.now() + 2500
   function stop() {
-    if (signal.aborted || budget <= 0 || Date.now() >= deadline || items.size >= 1500) partial = true
-    return partial
+    const halted = signal.aborted || budget <= 0 || Date.now() >= deadline || items.size >= 1500
+    partial ||= halted
+    return halted
   }
   async function read(path: string, limit = 256 * 1024) {
     if (stop()) return ''
-    const file = await open(path, flags).catch(() => null)
+    const target = await safe(path)
+    if (!target || stop()) return ''
+    const file = await open(target, flags).catch(() => {
+      partial = true
+      return null
+    })
     if (!file) return ''
     try {
       const info = await file.stat()
@@ -77,7 +110,9 @@ export async function inventory(home: string, roots: Map<string, string>, signal
     }
     async function scan(base: string, ai: AI, kind: 'skill' | 'agent', prefix = '', nested = false): Promise<number> {
       let total = 0
-      for (const dir of (await names(base)).slice(0, 400)) {
+      const target = await safe(base)
+      if (!target || stop()) return 0
+      for (const dir of (await names(target)).slice(0, 400)) {
         if (stop()) break
         const skill = kind === 'skill'
         if (!skill && !dir.endsWith('.md')) continue
@@ -126,12 +161,12 @@ export async function inventory(home: string, roots: Map<string, string>, signal
       let tokens = 0
       const path = installed[key]?.[0]?.installPath
       if (settings.enabledPlugins?.[key] === true && typeof path === 'string' && path.startsWith('/')) {
-        const base = await realpath(plugins).catch(() => null)
+        const base = await safe(plugins)
         const real = await realpath(path).catch(() => null)
-        if (base && real?.startsWith(base + '/')) {
+        if (base && real?.startsWith(base + '/') && real.startsWith(canonicalHome + '/')) {
           tokens += await scan(join(real, 'skills'), 'Claude', 'skill', name + ':')
           tokens += await scan(join(real, 'agents'), 'Claude', 'agent', name + ':')
-        }
+        } else if (real) partial = true
       }
       add('Claude', 'plugin', name, tokens)
     }

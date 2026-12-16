@@ -18,7 +18,7 @@ import {
   type PanelContext,
   type ReadonlyAtom
 } from 'orca'
-import type { Kind, Snapshot } from './protocol'
+import { inventoryOnly, type Kind, type Snapshot } from './protocol'
 
 const data = atom<Snapshot | null>(null)
 const days = atom('30')
@@ -33,21 +33,29 @@ const types: Record<Kind, string> = { skill: '技能', agent: '子代理', mcp: 
 export function setupTab(ctx: PanelContext, selected: ReadonlyAtom<string>) {
   let enabled = false
   let visible = false
-  let busy = false
+  let requestId = ''
+  const pause = () => {
+    if (requestId) void plugin.request('skills.pause', { requestId }).catch(() => {})
+  }
   let due = 0
   let version = -1
   const showing = () => enabled && !ctx.signal.aborted && read(ctx.visible) && read(selected) === 'skills'
   async function update() {
     if (!showing()) {
-      if (visible && busy) void plugin.request('skills.pause').catch(() => {})
+      if (visible) pause()
       visible = false
       return
     }
-    if (busy || (visible && version === read(revision) && due > Date.now())) return
-    visible = busy = true
+    if (requestId || (visible && version === read(revision) && due > Date.now())) return
+    visible = true
+    requestId = Date.now().toString(36) + '/' + Math.random().toString(36).slice(2)
     version = read(revision)
     try {
-      const result = await plugin.request('skills.snapshot', { days: Number(read(days)), project: read(project) })
+      const result = await plugin.request('skills.snapshot', {
+        requestId,
+        days: Number(read(days)),
+        project: read(project)
+      })
       if (showing() && version === read(revision)) {
         set(data, result)
         set(failed, false)
@@ -57,7 +65,7 @@ export function setupTab(ctx: PanelContext, selected: ReadonlyAtom<string>) {
       if (showing()) set(failed, true)
       due = Date.now() + 10000
     } finally {
-      busy = false
+      requestId = ''
     }
   }
   const timer = setInterval(update, 300)
@@ -65,7 +73,7 @@ export function setupTab(ctx: PanelContext, selected: ReadonlyAtom<string>) {
     {
       dispose() {
         clearInterval(timer)
-        if (busy) void plugin.request('skills.pause').catch(() => {})
+        pause()
       }
     },
     plugin.on('core.featuresChanged', (next) => {
@@ -100,7 +108,8 @@ function tile(title: string, value: number | string) {
 export default function SkillsTab() {
   const snapshot = read(data)
   const rows = (snapshot?.rows ?? []).filter((row) => read(kind) === 'all' || row.kind === read(kind))
-  const missing = rows.filter((r) => r.ai !== 'Gemini' && !r.count)
+  const tracked = rows.filter((r) => !inventoryOnly(r))
+  const missing = tracked.filter((r) => !r.count)
   const tokens = missing.reduce(
     (sum, r) => sum + (r.kind === 'plugin' && read(kind) === 'all' ? 0 : (r.tokens ?? 0)),
     0
@@ -110,7 +119,7 @@ export default function SkillsTab() {
   return (
     <Stack gap="md">
       <Grid columns={3} gap="xs">
-        {tile('項目', snapshot ? rows.length : '—')}
+        {tile('可統計', snapshot ? tracked.length : '—')}
         {tile('未使用', snapshot && !snapshot.pending ? missing.length : '—')}
         {tile('閒置詞元', snapshot && !snapshot.pending ? tokens : '—')}
       </Grid>
@@ -160,7 +169,7 @@ export default function SkillsTab() {
         />
         <Button onPress={reload}>重新整理</Button>
       </Row>
-      <Text muted>詞元為每次對話估算，未知用量不計。Gemini 僅盤點，未列入未使用。</Text>
+      <Text muted>詞元為每次對話估算，未知用量不計。Gemini 與 Codex 外掛僅盤點。</Text>
       {read(failed) ? (
         <Text>讀取失敗，請重新整理。</Text>
       ) : !snapshot || snapshot.pending ? (
@@ -174,9 +183,7 @@ export default function SkillsTab() {
             <Row gap="xs">
               <Badge>{row.ai}</Badge>
               <Badge>{types[row.kind]}</Badge>
-              <Badge tone={row.count ? 'accent' : 'neutral'}>
-                {row.ai === 'Gemini' ? '僅盤點' : row.count + ' 次'}
-              </Badge>
+              <Badge tone={row.count ? 'accent' : 'neutral'}>{inventoryOnly(row) ? '僅盤點' : row.count + ' 次'}</Badge>
             </Row>
             <Collapsible
               title={row.name}
@@ -191,7 +198,7 @@ export default function SkillsTab() {
                     <RelativeTime at={row.last} />
                   </Row>
                 ) : (
-                  <Text muted>沒有使用紀錄</Text>
+                  <Text muted>{inventoryOnly(row) ? '無法辨識使用次數' : '沒有使用紀錄'}</Text>
                 )}
                 {row.projects.map((name) => (
                   <Text>{name}</Text>

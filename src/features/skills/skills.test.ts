@@ -99,7 +99,7 @@ test('Skill 盤點、期間與專案篩選、增量掃描及請求隱私', async
     )
     try {
       async function request(days: number, project = 'demo') {
-        const result = (await worker.request('skills.snapshot', { days, project })) as Snapshot
+        const result = (await worker.request('skills.snapshot', { days, project, requestId: 'test' })) as Snapshot
         assert.equal(result.pending, false)
         const output = JSON.stringify([result, worker.logs])
         assert.ok(!output.includes(secret) && !output.includes(token) && !output.includes(home))

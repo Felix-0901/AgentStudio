@@ -28,6 +28,16 @@ export const scenarios = {
       last: Date.now() - 300000
     },
     { ai: 'Codex', kind: 'agent', name: 'reviewer', project: '範例專案', tokens: 38, count: 0, projects: [], last: 0 },
+    {
+      ai: 'Codex',
+      kind: 'plugin',
+      name: 'inventory-plugin',
+      project: '',
+      tokens: null,
+      count: 0,
+      projects: [],
+      last: 0
+    },
     { ai: 'Gemini', kind: 'mcp', name: 'docs', project: '', tokens: null, count: 0, projects: [], last: 0 }
   ])
 }

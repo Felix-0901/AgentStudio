@@ -2,6 +2,8 @@ declare module 'node:fs' {
   export const constants: { O_RDONLY: number; O_NONBLOCK: number; O_NOFOLLOW: number }
 }
 declare module 'node:fs/promises' {
+  export function lstat(path: string): Promise<{ isSymbolicLink(): boolean }>
+  export function symlink(target: string, path: string): Promise<void>
   export function open(
     path: string,
     flags: number

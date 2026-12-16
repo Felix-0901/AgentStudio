@@ -7,6 +7,8 @@ export interface Item {
   project: string
   tokens: number | null
 }
+export const inventoryOnly = (row: Pick<Item, 'ai' | 'kind'>) =>
+  row.ai === 'Gemini' || (row.ai === 'Codex' && row.kind === 'plugin')
 export interface Usage extends Item {
   count: number
   last: number
@@ -24,7 +26,7 @@ export interface Filter {
 }
 declare module 'orca' {
   interface PluginRequests {
-    'skills.snapshot': { input: Filter; output: Snapshot }
-    'skills.pause': { output: boolean }
+    'skills.snapshot': { input: Filter & { requestId: string }; output: Snapshot }
+    'skills.pause': { input: { requestId: string }; output: boolean }
   }
 }

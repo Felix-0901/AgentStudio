@@ -9,7 +9,9 @@ const sample: Snapshot = {
   loads: [{ name: '範例工作區', cpu: 120, memory: 2 ** 30, groups: {
     agent: { cpu: 92, memory: 2 ** 29 }, mcp: { cpu: 8, memory: 2 ** 27 },
     'dev-server': { cpu: 10, memory: 2 ** 27 }, docker: { cpu: 10, memory: 2 ** 28 }
-  } }],
+  } }, ...['後台', '文件', '測試', '首頁', '監控', '工具'].map((name, index) => ({
+    name, cpu: [4, 20, 9, 35, 2, 60][index], memory: 2 ** 28, groups: {}
+  }))],
   warnings: [], warming: false
 }
 
@@ -17,7 +19,7 @@ function scenario(data: Snapshot) {
   return {
     persisted: { plugin: { selectedTab: 'resources' } },
     requests: {
-      'core.features': { resources: true, overview: false, cleanup: false, studio: false },
+      'core.features': { resources: true, overview: false, cleanup: false, skills: false, studio: false },
       'resources.snapshot': data
     }
   }

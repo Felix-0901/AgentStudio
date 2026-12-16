@@ -8,7 +8,7 @@ test('falls back to the first open tab when the selected tab is turned off', asy
   let resourceRequests = 0
   const host = mockHost({
     requests: {
-      'core.features': { overview: false, resources: true, cleanup: true, studio: false },
+      'core.features': { overview: false, resources: true, cleanup: true, skills: false, studio: false },
       'resources.snapshot': () => {
         resourceRequests++
         return resources['resources-busy'].requests['resources.snapshot']

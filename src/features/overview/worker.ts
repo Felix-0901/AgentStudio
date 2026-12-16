@@ -4,8 +4,8 @@ import { ORCA_CLI } from '../../core/orca-cli'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { WorkerFeature } from '../../contracts/feature'
 import type { OverviewSummary } from '../../core/protocol'
-import type { Board, Entry, PullList } from './protocol'
-import { classify, compare, pulls, summarize } from './model'
+import type { Board, Entry, PullList, State } from './protocol'
+import { classify, cleanTaskTitle, compare, pulls, summarize } from './model'
 
 async function collect(orca: OrcaWorkerApi, signal: AbortSignal): Promise<Board> {
   const list = await orca.host.call('workspace.list', { includeStatus: true })
@@ -15,15 +15,28 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal): Promise<Board>
     while (!signal.aborted && cursor < list.workspaces.length) {
       const w = list.workspaces[cursor++]
       const title = [w.project, w.name].filter(Boolean).join(' / ').slice(0, 140)
-      const space: Entry = { workspaceId: w.id, title, detail: (w.branch || '').slice(0, 100), state: classify(w.status?.state) }
+      const space: Entry = {
+        workspaceId: w.id, title, detail: (w.branch || '').slice(0, 100),
+        state: classify(w.status?.state, w.status?.unread),
+        stateStartedAt: w.status?.lastActivityAt ?? undefined
+      }
       board.spaces.push(space)
       try {
         const { agents } = await orca.host.call('agents.list', { workspaceId: w.id })
+        const states = new Set<State>()
         for (const a of agents) {
-          const state = classify(a.state)
-          if (state === 'waiting' || (state === 'working' && space.state === 'idle')) space.state = state
-          const label = [a.agent, a.task?.title || a.title].filter(Boolean).join(' · ') || 'Agent'
-          board.agents.push({ workspaceId: w.id, terminalId: a.terminalId, state, title: label.slice(0, 180), detail: title })
+          const state = classify(a.state, w.status?.unread)
+          states.add(state)
+          board.agents.push({
+            workspaceId: w.id, terminalId: a.terminalId, state, title,
+            detail: a.agent || 'Agent', stateStartedAt: a.stateStartedAt,
+            taskTitle: cleanTaskTitle(a.task?.title || a.title || '')
+          })
+        }
+        if (states.has('waiting')) space.state = 'waiting'
+        else if (space.state === 'idle') {
+          if (states.has('unread')) space.state = 'unread'
+          else if (states.has('working')) space.state = 'working'
         }
       } catch {
         board.partial = true
@@ -68,7 +81,8 @@ export const overviewFeature: WorkerFeature = {
         if (!signal.aborted) {
           current = board
           const summary = summarize(board.agents)
-          if (summary.waiting !== previous?.waiting || summary.working !== previous?.working) {
+          if (summary.waiting !== previous?.waiting || summary.working !== previous?.working ||
+              summary.unread !== previous?.unread) {
             previous = summary
             orca.panels.post('overview.summaryChanged', summary)
           }

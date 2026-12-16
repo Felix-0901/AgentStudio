@@ -1,4 +1,5 @@
 // Adapted from brodesigns/orca-session-check @ bb2f77a243cbace5cd3ef120475c281a67b925ae (MIT, licenses/session-check.txt)
+import { atom } from 'orca'
 import { assert, mockHost, mount, test } from 'orca/testing'
 import { inspect, reasons } from './git'
 import CleanupTab, { setupTab } from './tab'
@@ -22,7 +23,7 @@ test('含空格的新檔、變更、衝突、改名只算一次，警示未忽�
   assert.deepEqual(info.secrets, ['a b/.env.local', 'keys/prod.pem'])
 })
 
-test('收尾顯示警告與可關閉工作樹，點列只跳轉', async () => {
+test('收尾將需處理列在已乾淨之前，保留色調、機密檔名與跳轉', async () => {
   let opened: unknown
   const host = mockHost({ requests: {
     ...scenarios['cleanup-dirty'].requests,
@@ -33,7 +34,10 @@ test('收尾顯示警告與可關閉工作樹，點列只跳轉', async () => {
     assert.deepEqual(v.errors, [])
     assert.deepEqual(v.warnings, [])
     assert.match(JSON.stringify(v.tree()), /\.env.local/)
-    assert.match(JSON.stringify(v.tree()), /可安心關閉/)
+    const grouped = JSON.stringify(v.tree())
+    assert.ok(grouped.indexOf('結帳流程') < grouped.indexOf('已乾淨 1 個'))
+    assert.equal(v.find({ type: 'Collapsible', label: '已乾淨 1 個' })?.props.defaultOpen, false)
+    assert.deepEqual(v.findAll({ type: 'Badge' }).map(node => node.props.tone), ['warning', 'danger', 'accent', 'neutral'])
     await v.press(v.findAll({ type: 'ListItem' })[0])
     assert.deepEqual(opened, { workspaceId: 'one' })
   } finally { await v.unmount() }
@@ -48,7 +52,29 @@ test('面板隱藏時不掃描 Git', async () => {
   try {
     assert.equal(scans, 0)
     await v.setVisible(true)
-    await v.post('core.featuresChanged', { overview: true, cleanup: true, resources: true, studio: true })
+    await v.post('core.featuresChanged', { overview: true, cleanup: true, resources: true, skills: false, studio: true })
     assert.equal(scans, 1)
   } finally { await v.unmount() }
+})
+
+
+test('共用功能請求失敗時，收尾依設定決定是否掃描', async () => {
+  const selected = atom('cleanup')
+  for (const enabled of [true, false]) {
+    let scans = 0
+    let featureRequests = 0
+    const host = mockHost({
+      settings: { 'features.cleanup': enabled },
+      requests: {
+        'core.features': () => { featureRequests++; throw new Error('無法讀取共用功能') },
+        'cleanup.scan': () => { scans++; return scenarios['cleanup-dirty'].requests['cleanup.scan'] }
+      }
+    })
+    const v = await mount({ default: CleanupTab, setup: ctx => setupTab(ctx, selected) }, { host })
+    try {
+      assert.equal(featureRequests, 1)
+      assert.equal(scans, enabled ? 1 : 0)
+      assert.deepEqual(v.errors, [])
+    } finally { await v.unmount() }
+  }
 })

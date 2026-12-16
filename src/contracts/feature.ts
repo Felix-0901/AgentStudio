@@ -2,7 +2,7 @@
 // src/worker.ts 依設定開關呼叫 start()，關閉或外掛停止時呼叫 dispose()。
 import type { OrcaWorkerApi } from 'orca/worker'
 
-export type FeatureId = 'overview' | 'resources' | 'cleanup' | 'studio'
+export type FeatureId = 'overview' | 'resources' | 'cleanup' | 'skills' | 'studio'
 
 export interface FeatureHandle {
   /** 停止取樣、計時器、伺服器，並解除所有 panels.handle / events.on / commands.register。 */

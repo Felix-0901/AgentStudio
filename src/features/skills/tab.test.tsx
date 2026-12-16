@@ -30,6 +30,10 @@ test('Skill 僅在分頁選中且可見時請求，未使用詞元排除僅盤�
     const tree = JSON.stringify(panel.tree())
     assert.ok(tree.includes('reviewer') && !tree.includes('Unsupported'))
     assert.ok(tree.includes('38') && tree.includes('僅盤點'))
+    assert.ok(tree.includes('inventory-plugin'))
+    await panel.toggle({ type: 'Checkbox', label: '只看未使用' })
+    const unused = JSON.stringify(panel.tree())
+    assert.ok(unused.includes('reviewer') && !unused.includes('inventory-plugin') && !unused.includes('docs'))
     assert.deepEqual(panel.errors, [])
   } finally {
     await panel.unmount()

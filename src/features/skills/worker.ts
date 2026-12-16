@@ -4,14 +4,19 @@ import type { WorkerFeature } from '../../contracts/feature'
 import { Scanner } from './history'
 
 export function startSkills(orca: OrcaWorkerApi, home: string, scanner = new Scanner()) {
-  let active: AbortController | undefined
+  const pending = new Map<AbortController, string>()
   let previous = Promise.resolve()
   let disposed = false
-  const snapshot = orca.panels.handle('skills.snapshot', (filter) => {
+  const snapshot = orca.panels.handle('skills.snapshot', (filter, context) => {
+    const controller = new AbortController()
+    pending.set(controller, filter.requestId)
+    const cancel = () => controller.abort()
+    if (context.signal.aborted) cancel()
+    else context.signal.addEventListener('abort', cancel, { once: true })
     const run = previous.then(async () => {
       if (disposed) throw Error('功能已關閉')
-      active = new AbortController()
-      const { signal } = active
+      const { signal } = controller
+      signal.throwIfAborted()
       const list = await orca.host.call('workspace.list')
       signal.throwIfAborted()
       const paths = list.workspaces.filter((w) => !w.hostId || w.hostId === 'local').map((w) => w.path || '')
@@ -19,20 +24,24 @@ export function startSkills(orca: OrcaWorkerApi, home: string, scanner = new Sca
       result.partial ||= !!list.truncated
       return result
     })
-    previous = run.then(
+    const result = run.finally(() => {
+      pending.delete(controller)
+      context.signal.removeEventListener('abort', cancel)
+    })
+    previous = result.then(
       () => {},
       () => {}
     )
-    return run
+    return result
   })
-  const pause = orca.panels.handle('skills.pause', () => {
-    active?.abort()
+  const pause = orca.panels.handle('skills.pause', ({ requestId }) => {
+    for (const [controller, id] of pending) if (id === requestId) controller.abort()
     return true
   })
   return {
     dispose() {
       disposed = true
-      active?.abort()
+      for (const controller of pending.keys()) controller.abort()
       snapshot.dispose()
       pause.dispose()
     }

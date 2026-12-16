@@ -27,6 +27,14 @@ export const scenarios = {
       projects: ['範例專案'],
       last: Date.now() - 300000
     },
+    ...Array.from({ length: 6 }, (_, index): Usage => ({
+      ai: 'Claude', kind: index % 2 ? 'mcp' : 'plugin', name: '工具 ' + (index + 1), project: '',
+      tokens: 15, count: 6 - index, projects: ['範例專案'], last: Date.now() - 300000
+    })),
+    ...Array.from({ length: 25 }, (_, index): Usage => ({
+      ai: '共用', kind: 'skill', name: '未使用技能 ' + (index + 1), project: '',
+      tokens: null, count: 0, projects: [], last: 0
+    })),
     { ai: 'Codex', kind: 'agent', name: 'reviewer', project: '範例專案', tokens: 38, count: 0, projects: [], last: 0 },
     {
       ai: 'Codex',

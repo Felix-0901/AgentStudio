@@ -1,12 +1,14 @@
 import {
   atom,
-  Badge,
+  Callout,
   Button,
-  Card,
   Checkbox,
   Collapsible,
+  EmptyState,
   Grid,
-  Heading,
+  IconButton,
+  List,
+  ListItem,
   plugin,
   read,
   RelativeTime,
@@ -15,10 +17,11 @@ import {
   set,
   Stack,
   Text,
+  type IconName,
   type PanelContext,
   type ReadonlyAtom
 } from 'orca'
-import { inventoryOnly, type Kind, type Snapshot } from './protocol'
+import { inventoryOnly, type Kind, type Snapshot, type Usage } from './protocol'
 
 const data = atom<Snapshot | null>(null)
 const days = atom('30')
@@ -26,8 +29,13 @@ const project = atom('')
 const kind = atom('all')
 const unused = atom(false)
 const failed = atom(false)
-const limit = atom(25)
+const filterOpen = atom(false)
+const detail = atom<string | null>(null)
+const pageSize = 25
+const initialLimits = { used: pageSize, unused: pageSize, inventory: pageSize }
+const limits = atom(initialLimits)
 const revision = atom(0)
+const icons: Record<Kind, IconName> = { skill: 'puzzle', agent: 'bot', mcp: 'plug', plugin: 'blocks' }
 const types: Record<Kind, string> = { skill: '技能', agent: '子代理', mcp: 'MCP', plugin: '外掛' }
 
 export function setupTab(ctx: PanelContext, selected: ReadonlyAtom<string>) {
@@ -62,7 +70,7 @@ export function setupTab(ctx: PanelContext, selected: ReadonlyAtom<string>) {
         due = Date.now() + (result.pending ? 100 : 60000)
       }
     } catch {
-      if (showing()) set(failed, true)
+      if (showing() && version === read(revision)) set(failed, true)
       due = Date.now() + 10000
     } finally {
       requestId = ''
@@ -91,124 +99,110 @@ export function setupTab(ctx: PanelContext, selected: ReadonlyAtom<string>) {
   )
 }
 
+function resetList() {
+  set(limits, initialLimits)
+  set(detail, null)
+}
+
 function reload() {
-  set(limit, 25)
+  resetList()
+  set(data, { rows: [], projects: read(data)?.projects ?? [], pending: true, partial: false })
+  set(failed, false)
   set(revision, read(revision) + 1)
 }
-function tile(title: string, value: number | string) {
-  return (
-    <Card>
-      <Stack gap="xs">
-        <Text muted>{title}</Text>
-        <Heading>{value}</Heading>
-      </Stack>
-    </Card>
-  )
+
+function Filters() {
+  const selectedProject = read(project)
+  const options = new Set([...(read(data)?.projects ?? []), selectedProject])
+  return <Stack gap="sm">
+    <Grid columns={2}>
+      <Select label="期間" value={read(days)}
+        options={['7', '30', '90'].map(value => ({ value, label: '近 ' + value + ' 天' }))}
+        onChange={value => { set(days, value); reload() }} />
+      <Select label="類型" value={read(kind)}
+        options={[
+          { value: 'all', label: '全部類型' },
+          ...Object.entries(types).map(([value, label]) => ({ value, label }))
+        ]}
+        onChange={value => { set(kind, value); resetList() }} />
+    </Grid>
+    <Select label="專案" value={'p' + selectedProject}
+      options={[
+        { value: 'p', label: '全部專案' },
+        ...[...options].filter(Boolean).map(value => ({ value: 'p' + value, label: value }))
+      ]}
+      onChange={value => { set(project, value.slice(1)); reload() }} />
+    <Checkbox label="只看沒用過" checked={read(unused)}
+      onChange={value => { set(unused, value); resetList() }} />
+    <Text muted size="xs">詞元為每次對話估算。Gemini 與 Codex 外掛僅盤點。</Text>
+  </Stack>
 }
+
+function UsageList({ rows }: { rows: Usage[] }) {
+  return <List>{rows.map(row => {
+    const id = JSON.stringify([row.ai, row.kind, row.name, row.project])
+    const expanded = read(detail) === id
+    return <ListItem key={id} title={row.name} icon={icons[row.kind]} current={expanded}
+      onPress={() => set(detail, expanded ? null : id)}>
+      <Stack gap="xs">
+        {!inventoryOnly(row) && <Text muted>{row.count} 次</Text>}
+        {expanded && <>
+          <Text muted size="sm">{row.ai} · {types[row.kind]} · {row.project || '全域'}</Text>
+          <Text muted size="sm">{row.tokens === null ? '詞元未知' : '約 ' + row.tokens + ' 詞元'}</Text>
+          {row.last ? <Text muted size="sm">最後使用 <RelativeTime at={row.last} /></Text>
+            : <Text muted size="sm">{inventoryOnly(row) ? '無法辨識使用次數' : '沒有使用紀錄'}</Text>}
+          {row.projects.length > 0 && <Text muted size="sm">{'使用專案 ' + row.projects.join('、')}</Text>}
+        </>}
+      </Stack>
+    </ListItem>
+  })}</List>
+}
+
+function UsageGroup({ group, title, rows }: { group: keyof typeof initialLimits; title: string; rows: Usage[] }) {
+  const limit = read(limits)[group]
+  return <Collapsible title={`${title} ${rows.length} 個`} defaultOpen={false}>
+    <Stack gap="xs">
+      <UsageList rows={rows.slice(0, limit)} />
+      {rows.length > limit && <Button variant="ghost" size="sm"
+        onPress={() => set(limits, { ...read(limits), [group]: limit + pageSize })}>顯示更多</Button>}
+    </Stack>
+  </Collapsible>
+}
+
 export default function SkillsTab() {
   const snapshot = read(data)
-  const rows = (snapshot?.rows ?? []).filter((row) => read(kind) === 'all' || row.kind === read(kind))
-  const tracked = rows.filter((r) => !inventoryOnly(r))
-  const missing = tracked.filter((r) => !r.count)
-  const tokens = missing.reduce(
-    (sum, r) => sum + (r.kind === 'plugin' && read(kind) === 'all' ? 0 : (r.tokens ?? 0)),
-    0
-  )
-  const list = (read(unused) ? missing : rows).sort((a, b) => b.count - a.count || (b.tokens ?? 0) - (a.tokens ?? 0))
-  const projects = new Set([...(snapshot?.projects ?? []), read(project)])
-  return (
-    <Stack gap="md">
-      <Grid columns={3} gap="xs">
-        {tile('可統計', snapshot ? tracked.length : '—')}
-        {tile('未使用', snapshot && !snapshot.pending ? missing.length : '—')}
-        {tile('閒置詞元', snapshot && !snapshot.pending ? tokens : '—')}
-      </Grid>
-      <Grid columns={2}>
-        <Select
-          label="期間"
-          value={read(days)}
-          options={['7', '30', '90'].map((value) => ({ value, label: '近 ' + value + ' 天' }))}
-          onChange={(value) => {
-            set(days, value)
-            reload()
-          }}
-        />
-        <Select
-          label="類型"
-          value={read(kind)}
-          options={[
-            { value: 'all', label: '全部類型' },
-            ...Object.entries(types).map(([value, label]) => ({ value, label }))
-          ]}
-          onChange={(value) => {
-            set(kind, value)
-            set(limit, 25)
-          }}
-        />
-      </Grid>
-      <Select
-        label="專案"
-        value={'p' + read(project)}
-        options={[
-          { value: 'p', label: '全部專案' },
-          ...[...projects].filter(Boolean).map((value) => ({ value: 'p' + value, label: value }))
-        ]}
-        onChange={(value) => {
-          set(project, value.slice(1))
-          reload()
-        }}
-      />
-      <Row justify="between">
-        <Checkbox
-          label="只看未使用"
-          checked={read(unused)}
-          onChange={(v) => {
-            set(unused, v)
-            set(limit, 25)
-          }}
-        />
-        <Button onPress={reload}>重新整理</Button>
+  const ready = snapshot && !snapshot.pending && !read(failed)
+  const selectedKind = read(kind)
+  const onlyUnused = read(unused)
+  const rows = (ready ? snapshot.rows : []).filter(row => selectedKind === 'all' || row.kind === selectedKind)
+  const tracked = rows.filter(row => !inventoryOnly(row))
+  const used = tracked.filter(row => row.count > 0)
+    .sort((a, b) => b.count - a.count || (b.tokens ?? 0) - (a.tokens ?? 0))
+  const missing = tracked.filter(row => !row.count)
+  const inventory = rows.filter(inventoryOnly)
+  const filtered = selectedKind !== 'all' || !!read(project) || onlyUnused
+  const empty = onlyUnused ? !missing.length : !rows.length
+  return <Stack gap="md">
+    <Row justify="between" align="center">
+      <Text>{`近 ${read(days)} 天` + (ready ? ` · 用過 ${used.length} 個 · ${used.reduce((sum, row) => sum + row.count, 0)} 次` : '')}</Text>
+      <Row gap="xs">
+        <IconButton icon="filter" label="篩選" variant={read(filterOpen) ? 'outline' : 'ghost'} size="sm"
+          onPress={() => set(filterOpen, !read(filterOpen))} />
+        <IconButton icon="refresh" label="重新整理" variant="ghost" size="sm" onPress={reload} />
       </Row>
-      <Text muted>詞元為每次對話估算，未知用量不計。Gemini 與 Codex 外掛僅盤點。</Text>
-      {read(failed) ? (
-        <Text>讀取失敗，請重新整理。</Text>
-      ) : !snapshot || snapshot.pending ? (
-        <Text>正在整理本機紀錄…</Text>
-      ) : null}
-      {snapshot?.partial && <Text>部分資料未能讀取，未使用數可能偏高。</Text>}
-      {snapshot && !snapshot.pending && !list.length && <Text muted>沒有符合條件的項目。</Text>}
-      {list.slice(0, read(limit)).map((row) => (
-        <Card>
-          <Stack gap="xs">
-            <Row gap="xs">
-              <Badge>{row.ai}</Badge>
-              <Badge>{types[row.kind]}</Badge>
-              <Badge tone={row.count ? 'accent' : 'neutral'}>{inventoryOnly(row) ? '僅盤點' : row.count + ' 次'}</Badge>
-            </Row>
-            <Collapsible
-              title={row.name}
-              description={
-                (row.project || '全域') + ' · ' + (row.tokens === null ? '詞元未知' : '約 ' + row.tokens + ' 詞元')
-              }
-            >
-              <Stack gap="xs">
-                {row.last ? (
-                  <Row>
-                    <Text muted>最後使用</Text>
-                    <RelativeTime at={row.last} />
-                  </Row>
-                ) : (
-                  <Text muted>{inventoryOnly(row) ? '無法辨識使用次數' : '沒有使用紀錄'}</Text>
-                )}
-                {row.projects.map((name) => (
-                  <Text>{name}</Text>
-                ))}
-              </Stack>
-            </Collapsible>
-          </Stack>
-        </Card>
-      ))}
-      {list.length > read(limit) && <Button onPress={() => set(limit, read(limit) + 25)}>顯示更多</Button>}
-    </Stack>
-  )
+    </Row>
+    {read(filterOpen) && <Filters />}
+    {read(failed) ? <Text tone="danger">讀取失敗，請重新整理。</Text>
+      : !ready ? <Text muted>正在整理本機紀錄…</Text> : <>
+        {snapshot.partial && <Callout tone="warning" icon="warning">部分資料未能讀取，沒用過的項目可能偏多。</Callout>}
+        {empty ? <EmptyState title={filtered ? '沒有符合條件的項目' : '尚無 Skill 項目'} /> : <>
+          {!onlyUnused && <>
+            {used.length > 0 && <UsageList rows={used.slice(0, 5)} />}
+            {used.length > 5 && <UsageGroup group="used" title="其他用過的" rows={used.slice(5)} />}
+          </>}
+          {missing.length > 0 && <UsageGroup group="unused" title="沒用過" rows={missing} />}
+          {!onlyUnused && inventory.length > 0 && <UsageGroup group="inventory" title="只能盤點、無法計次" rows={inventory} />}
+        </>}
+      </>}
+  </Stack>
 }

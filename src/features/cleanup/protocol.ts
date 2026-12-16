@@ -2,6 +2,7 @@
 export interface Session {
   workspaceId: string
   title: string
+  agent: 'waiting' | 'working' | 'unknown' | null
   reasons: string[]
   secrets: string[]
 }

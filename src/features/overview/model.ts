@@ -2,14 +2,24 @@
 import type { Entry, Pull, PullList, State } from './protocol'
 import type { OverviewSummary } from '../../core/protocol'
 
-export function classify(state?: string): State {
+export function classify(state?: string, unread = false): State {
   if (state === 'waiting' || state === 'blocked' || state === 'permission') return 'waiting'
+  if (state === 'done' && unread) return 'unread'
   return state === 'working' ? 'working' : 'idle'
 }
 
-const rank = { waiting: 0, working: 1, idle: 2 }
+const rank = { waiting: 0, unread: 1, working: 2, idle: 3 }
 export function compare(a: Entry, b: Entry) {
-  return rank[a.state] - rank[b.state] || a.title.localeCompare(b.title)
+  return rank[a.state] - rank[b.state] || (b.stateStartedAt ?? 0) - (a.stateStartedAt ?? 0) || a.title.localeCompare(b.title)
+}
+
+export function cleanTaskTitle(title: string): string {
+  const cleaned = title.trim()
+    .replace(/^(?:【[^】]*】\s*)+/u, '')
+    .replace(/^你是執行者[：:][^。！？\n]*(?:[。！？]|\n|$)/u, '')
+    .trim().replace(/\s+/gu, ' ')
+  const characters = Array.from(cleaned)
+  return characters.length > 40 ? characters.slice(0, 39).join('') + '…' : cleaned
 }
 
 export function summarize(entries: Entry[]): OverviewSummary {

@@ -1,7 +1,7 @@
 // Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
-export type State = 'waiting' | 'working' | 'idle'
+export type State = 'waiting' | 'working' | 'unread' | 'idle'
 export type Target = { workspaceId: string; terminalId?: string | null }
-export type Entry = Target & { title: string; detail: string; state: State }
+export type Entry = Target & { title: string; detail: string; state: State; stateStartedAt?: number; taskTitle?: string }
 export type Board = { agents: Entry[]; spaces: Entry[]; partial: boolean }
 export type Pull = Target & { title: string; detail: string; failing: boolean }
 

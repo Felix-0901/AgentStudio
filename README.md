@@ -3,7 +3,7 @@
 Felix 的個人 Orca 外掛（macOS、Orca 1.4.300 以上）。融合幾個 MIT 授權外掛的功能，並加上可直播的 Agent Team 畫面。
 
 - **右側邊欄「Agent Studio」**：最上方顯示「等你／工作中／未讀」，分頁切換：
-  - 總覽：誰在等你、誰在工作、誰做完還沒看，可勾選要顯示的狀態（預設隱藏閒置）；也列出各 worktree 與 PR 狀態
+  - 總覽：依序分區列出等你、完成未讀、工作中與背景執行；上方四顆按鈕可只看單一類別。用 Orca 的派工紀錄辨識由其他 Agent 派出的 Agent：主管連同派工只算一列，派工正常完成收進「派工」區，等你與中斷仍會提醒。也列出各 worktree 與 PR 狀態
   - 資源：整台電腦與各 worktree 的 CPU、記憶體（沒有停止按鈕）
   - 收尾：沒 commit、沒 push、有 stash 的 worktree
   - Skill：Claude、Codex、Gemini 的 skill／MCP／agent 在本機紀錄裡用了幾次、哪些沒用到（只讀名稱與次數，不讀對話內容）

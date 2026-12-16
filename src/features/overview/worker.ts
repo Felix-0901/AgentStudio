@@ -1,11 +1,9 @@
 // Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
-import { execFile } from 'node:child_process'
-import { ORCA_CLI } from '../../core/orca-cli'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { WorkerFeature } from '../../contracts/feature'
-import type { Board, Entry, PullList, State, Summary } from './protocol'
-import { classify, cleanTaskTitle, compare, isDispatched, pulls, summarize } from './model'
-import { dispatchSampler, hostCounts, matchesDispatch } from './dispatched'
+import type { Board, Entry, PullList, Summary } from './protocol'
+import { classify, classifyAgents, compare, pulls, summarize, type Observation } from './model'
+import { dispatchSampler, local, type CurrentAgent } from './dispatched'
 import { matchBackground, backgroundSampler, workspaceTitle } from './servers'
 
 function summaryOf(board: Board): Summary {
@@ -13,82 +11,99 @@ function summaryOf(board: Board): Summary {
   return board.backgroundUnavailable ? { ...counts, backgroundUnavailable: true } : counts
 }
 
-async function collect(orca: OrcaWorkerApi, signal: AbortSignal,
-  sample: ReturnType<typeof backgroundSampler>, sampleDispatch: ReturnType<typeof dispatchSampler>): Promise<Board> {
+type Refresh = { board: Board; prs: PullList | null; stale: boolean }
+
+/** A workspace flag is one hint. Never turn a known read row back into unread. */
+function fallbackUnread(rows: Observation[], unread: boolean) {
+  let latest: Observation | undefined
+  for (const row of rows) {
+    if (row.state !== 'done' || row.dispatched || !(row.unread ?? unread)) continue
+    if (!latest || (row.stateStartedAt ?? 0) > (latest.stateStartedAt ?? 0)) latest = row
+  }
+  for (const row of rows) row.unread = row === latest
+}
+
+export async function collect(orca: OrcaWorkerApi, signal: AbortSignal,
+  sample: ReturnType<typeof backgroundSampler>, sampleDispatch: ReturnType<typeof dispatchSampler>): Promise<Refresh> {
   const list = await orca.host.call('workspace.list', { includeStatus: true })
   const background = sample()
-  const dispatch = list.workspaces.some(w => w.hostId == null || w.hostId === 'local') ? sampleDispatch() : undefined
+  let dispatch = list.workspaces.some(w => local(w.hostId)) ? sampleDispatch() : undefined
   const board: Board = { background: [], agents: [], spaces: [], partial: list.truncated || !!list.statusTruncated }
-  const host = hostCounts()
-  const candidates: { entry: Entry; workspace: typeof list.workspaces[number]; agent: string | null; state: string }[] = []
+  type HostAgent = { terminalId: string | null; agent: string | null; state: string; stateStartedAt: number }
+  const host = new Map<string, HostAgent[]>()
   let cursor = 0
   async function lane() {
     while (!signal.aborted && cursor < list.workspaces.length) {
-      const w = list.workspaces[cursor++]
-      const title = workspaceTitle(w)
-      const space: Entry = {
-        workspaceId: w.id, title, detail: (w.branch || '').slice(0, 100),
-        state: classify(w.status?.state, w.status?.unread),
-        stateStartedAt: w.status?.lastActivityAt ?? undefined
-      }
-      board.spaces.push(space)
+      const workspaceId = list.workspaces[cursor++].id
       try {
-        const { agents } = await orca.host.call('agents.list', { workspaceId: w.id })
-        const states = new Set<State>()
-        for (const a of agents) {
-          const state = classify(a.state, w.status?.unread)
-          const rawTitle = a.task?.title || a.title || ''
-          states.add(state)
-          const entry: Entry = {
-            workspaceId: w.id, terminalId: a.terminalId, state, title,
-            detail: a.agent || 'Agent', stateStartedAt: a.stateStartedAt,
-            taskTitle: cleanTaskTitle(rawTitle),
-            dispatched: isDispatched(rawTitle)
-          }
-          board.agents.push(entry)
-          host.add(w, a.agent, a.state)
-          candidates.push({ entry, workspace: w, agent: a.agent, state: a.state })
-        }
-        if (states.has('waiting')) space.state = 'waiting'
-        else if (space.state === 'idle') {
-          if (states.has('unread')) space.state = 'unread'
-          else if (states.has('working')) space.state = 'working'
-        }
+        const { agents } = await orca.host.call('agents.list', { workspaceId })
+        host.set(workspaceId, agents)
       } catch {
         board.partial = true
       }
     }
   }
   await Promise.all(Array.from({ length: 6 }, lane))
-  const [result, groups] = await Promise.all([background, dispatch])
-  // An event during host enumeration can invalidate even a completed CLI read.
-  if (groups && dispatch && sampleDispatch.isCurrent(dispatch)) {
-    for (const { entry, workspace, agent, state } of candidates) {
-      entry.dispatched ||= matchesDispatch(groups, host.counts, workspace, agent, state)
+  const [result, initial] = await Promise.all([background, dispatch])
+  let snapshot = initial
+  if (dispatch && !dispatch.isCurrent() && !signal.aborted) {
+    dispatch = sampleDispatch()
+    snapshot = await dispatch
+  }
+  const stale = !!dispatch && !dispatch.isCurrent()
+  board.partial ||= !!snapshot?.partial || stale
+  const observations: Observation[] = []
+  const linked = new Map<CurrentAgent, Observation>()
+  for (const w of list.workspaces) {
+    const title = workspaceTitle(w)
+    const space: Entry = {
+      workspaceId: w.id, title, detail: (w.branch || '').slice(0, 100),
+      state: classify(w.status?.state, w.status?.unread)
+    }
+    if (w.status?.lastActivityAt != null) space.stateStartedAt = w.status.lastActivityAt
+    board.spaces.push(space)
+    const fallback = host.get(w.id) ?? []
+    const rows = local(w.hostId) ? snapshot?.agents.get(w.id) : undefined
+    // Host sessionId is provider-specific. Never pair two lists by model, title or position.
+    const start = observations.length
+    if (rows && rows.length >= fallback.length) {
+      for (const row of rows) {
+        const terminal = row.address?.startsWith('term_') && fallback.find(a => a.terminalId === row.address)
+        const observation: Observation = {
+          workspaceId: w.id, title, terminalId: terminal ? terminal.terminalId : null,
+          detail: row.detail, state: row.state, stateStartedAt: row.stateStartedAt,
+          unread: row.unread, dispatched: row.dispatched, interrupted: row.interrupted
+        }
+        linked.set(row, observation)
+        observations.push(observation)
+      }
+    } else {
+      if (fallback.length && local(w.hostId)) board.partial = true
+      for (const a of fallback) observations.push({
+        workspaceId: w.id, title, terminalId: a.terminalId, detail: a.agent || 'Agent',
+        state: a.state, stateStartedAt: a.stateStartedAt
+      })
+    }
+    const workspaceRows = observations.slice(start)
+    if (snapshot?.prs?.truncated || workspaceRows.some(a => a.unread == null)) {
+      fallbackUnread(workspaceRows, !!w.status?.unread)
+    }
+    const states = new Set(workspaceRows.map(a => classify(a.state, a.unread)))
+    if (states.has('waiting')) space.state = 'waiting'
+    else if (space.state === 'idle') {
+      if (states.has('unread')) space.state = 'unread'
+      else if (states.has('working')) space.state = 'working'
     }
   }
-  if (result) board.background = matchBackground(list.workspaces, result)
+  for (const [row, observation] of linked) {
+    if (row.parent) observation.parent = linked.get(row.parent)
+  }
+  board.agents = classifyAgents(observations)
+  if (result) board.background = matchBackground(list.workspaces, result).sort(compare)
   else board.backgroundUnavailable = true
-  board.agents.sort(compare)
   board.spaces.sort(compare)
-  return board
-}
-
-// The host API has no linked PRs. Keep the PR lookup out of the agent event and summary paths.
-function readPulls(spaces: Entry[], signal: AbortSignal): Promise<PullList | null> {
-  if (!spaces.length) return Promise.resolve({ rows: [], truncated: false })
-  return new Promise(resolve => {
-    execFile(ORCA_CLI, ['worktree', 'ps', '--json'],
-      { signal, timeout: 8000, maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
-        if (error) return resolve(null)
-        try {
-          const response = JSON.parse(stdout)
-          resolve(response.ok && Array.isArray(response.result?.worktrees) ? pulls(spaces, response.result) : null)
-        } catch {
-          resolve(null)
-        }
-      })
-  })
+  const prs = snapshot?.prs ? pulls(board.spaces, snapshot.prs) : list.workspaces.length ? null : { rows: [], truncated: false }
+  return { board, prs, stale }
 }
 
 export const overviewFeature = createOverviewFeature()
@@ -102,14 +117,18 @@ export function createOverviewFeature(makeSampler = backgroundSampler, makeDispa
       const { signal } = controller
       const sample = makeSampler(signal)
       const sampleDispatch = makeDispatchSampler(signal)
-      let current: Board | undefined
+      let current: Refresh | undefined
       let previous: Summary | undefined
-      let pending: Promise<Board> | undefined
+      let pending: Promise<Refresh> | undefined
       let timer: ReturnType<typeof setTimeout> | undefined
       function refresh() {
-        return pending ??= collect(orca, signal, sample, sampleDispatch).then(board => {
+        return pending ??= collect(orca, signal, sample, sampleDispatch).then(result => {
           if (!signal.aborted) {
-            current = board
+            // A second concurrent change defers publication until the next visible refresh.
+            // On first load there is no previous board; show available ps rows as partial.
+            if (result.stale) return current ??= result
+            current = result
+            const { board } = result
             const summary = summaryOf(board)
             if (summary.waiting !== previous?.waiting || summary.working !== previous?.working ||
                 summary.unread !== previous?.unread || summary.background !== previous?.background ||
@@ -118,7 +137,7 @@ export function createOverviewFeature(makeSampler = backgroundSampler, makeDispa
               orca.panels.post('overview.summaryChanged', summary)
             }
           }
-          return board
+          return result
         }).finally(() => { pending = undefined })
       }
       function invalidate() {
@@ -135,9 +154,9 @@ export function createOverviewFeature(makeSampler = backgroundSampler, makeDispa
         }, 500)
       }
       const handles = [
-        orca.panels.handle('overview.summary', async () => summaryOf(await refresh())),
-        orca.panels.handle('overview.board', async () => current ?? refresh()),
-        orca.panels.handle('overview.prs', async () => readPulls((current ?? await refresh()).spaces, signal)),
+        orca.panels.handle('overview.summary', async () => summaryOf((await refresh()).board)),
+        orca.panels.handle('overview.board', async () => (current ?? await refresh()).board),
+        orca.panels.handle('overview.prs', async () => (current ?? await refresh()).prs),
         orca.panels.handle('overview.open', async ({ workspaceId, terminalId }) => {
           if (terminalId) {
             const result = await orca.host.call('terminal.focus', { terminalId }).catch(() => null)

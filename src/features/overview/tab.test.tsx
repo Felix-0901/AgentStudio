@@ -1,11 +1,11 @@
 // Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
 import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import type { FeatureHandle } from '../../contracts/feature'
-import { classify, cleanTaskTitle, compare, isDispatched, pulls, summarize } from './model'
-import { dispatchSampler, hostCounts, matchesDispatch } from './dispatched'
+import { classify, compare, pulls, summarize } from './model'
+import { dispatchSampler } from './dispatched'
 import { createOverviewFeature } from './worker'
 import { matchBackground, run, elapsedSeconds, backgroundSampler } from './servers'
-import OverviewTab, { setupTab } from './tab'
+import OverviewTab, { focusState, setupTab } from './tab'
 import { scenarios } from './fixtures'
 
 const noDispatch = (signal: AbortSignal) => dispatchSampler(signal, async () => '{"ok":false}')
@@ -17,22 +17,6 @@ test('等你排在工作中與閒置前，摘要按 Agent 計數', () => {
   })).sort(compare)
   assert.deepEqual(rows.map(r => r.state), ['waiting', 'waiting', 'unread', 'working', 'idle'])
   assert.deepEqual(summarize(rows, []), { waiting: 2, working: 1, unread: 1, background: 0 })
-})
-
-test('派工辨識只接受開頭的中文標記或任意位置的英文派工句', () => {
-  for (const title of ['  【子代理】排版', '\n你是執行者：測試', 'Orca. YOU ARE A dispatched Worker.']) {
-    assert.equal(isDispatched(title), true)
-  }
-  for (const title of ['', '調整版面', '【其他標記】測試', '討論【子代理】和你是執行者']) {
-    assert.equal(isDispatched(title), false)
-  }
-})
-
-test('清理交辦標記與固定前綴，並縮短任務標題', () => {
-  assert.equal(cleanTaskTitle('【子代理】你是執行者：只做交辦的任務。\n改善排版'), '改善排版')
-  assert.equal(cleanTaskTitle('【子代理】'), '')
-  assert.equal(cleanTaskTitle('【待辦】' + '測'.repeat(41)), '測'.repeat(39) + '…')
-  assert.equal(classify('done', false), 'idle')
 })
 
 test('PR 依 identity 或工作區配對，失敗置頂並排除已合併', () => {
@@ -64,8 +48,8 @@ test('摘要只有在計數變動時才送出', async () => {
       stateStartedAt: 1, task: { title: '【子代理】修正排版' } }] })
     await w.request('overview.summary')
     const [working] = (await w.request('overview.board')).agents
-    assert.equal(working.dispatched, true)
-    assert.equal(working.taskTitle, '修正排版')
+    assert.equal(working.dispatched, false)
+    assert.equal(JSON.stringify(working).includes('修正排版'), false)
     host.respond('agents.list', { agents: [{ state: 'done', terminalId: null, title: 'You are a dispatched worker', agent: 'codex', stateStartedAt: 2 }] })
     const workspace = { id: 'one', name: '測試', kind: 'worktree', path: '/w/one', branch: 'main', hostId: 'local' } as const
     host.respond('workspace.list', { workspaces: [{ ...workspace, status: {
@@ -74,7 +58,8 @@ test('摘要只有在計數變動時才送出', async () => {
     assert.deepEqual(await w.request('overview.summary'), { waiting: 0, working: 0, unread: 1, background: 0 })
     const board = await w.request('overview.board')
     assert.equal(board.agents[0].state, 'unread')
-    assert.equal(board.agents[0].dispatched, true)
+    assert.equal(board.agents[0].dispatched, false)
+    assert.equal(board.partial, true)
     assert.equal(board.spaces[0].state, 'unread')
     host.respond('workspace.list', { workspaces: [{ ...workspace, status: {
       state: 'done', unread: false, terminalCount: 1, lastActivityAt: 2
@@ -132,7 +117,7 @@ test('總覽點擊 Agent 跳到終端', async () => {
     assert.match(JSON.stringify(v.tree()), /檢查失敗/)
     const rows = v.findAll({ type: 'ListItem' })
     assert.deepEqual(rows.map(row => row.props.icon), ['bell', 'check', 'bot', 'globe'])
-    assert.deepEqual(rows.map(row => row.props.description ?? null), ['Codex · 確認付款方式', null, null, null])
+    assert.deepEqual(rows.map(row => row.props.description ?? null), ['Codex', null, null, null])
     assert.equal(v.findAll({ type: 'Checkbox' }).length, 0)
     assert.equal(v.findAll({ type: 'Badge' }).length, 0)
     assert.equal(v.find({ type: 'Collapsible', label: 'PR 1' })?.props.description, '1 個檢查失敗')
@@ -143,36 +128,52 @@ test('總覽點擊 Agent 跳到終端', async () => {
   } finally { await v.unmount() }
 })
 
-test('派工篩選保留狀態圖示、跨掛載隱藏所有派工列並可重設', async () => {
-  const requests = scenarios['overview-waiting'].requests
-  const board = requests['overview.board']
-  const agents = board.agents.map(row => ({ ...row, dispatched: true }))
-  const host = mockHost({ requests: { ...requests, 'overview.board': { ...board, agents, background: [] },
-    'overview.summary': { ...requests['overview.summary'], background: 0 } } })
-  const panelModule = { default: OverviewTab, setup: setupTab }
-  const panel = await mount(panelModule, { host, persisted: { plugin: {
-    'overview.filters': { waiting: true, working: true, unread: true, background: true, idle: true }
-  } } })
-  const checkbox = { label: '主管派的 Agent' }
-  let persisted
+test('中斷提醒在最上方，派工明細依主管分組，等待列標出主管', async () => {
+  const requests = scenarios['overview-default'].requests
+  const panel = await mount({ default: OverviewTab, setup: setupTab }, { host: mockHost({ requests }) })
   try {
-    await panel.press({ label: '篩選狀態' })
-    assert.equal(panel.find(checkbox)?.props.checked, true)
-    const rows = panel.findAll({ type: 'ListItem' })
-    assert.deepEqual(rows.map(row => row.props.icon), ['bell', 'check', 'hammer', 'pause'])
-    assert.deepEqual(rows.map(row => row.props.title), agents.map(row => row.title))
-    await panel.toggle(checkbox)
-    assert.equal(panel.findAll({ type: 'ListItem' }).length, 0)
-    assert.ok(panel.find({ text: '隱藏 4 個主管派的' }))
-    persisted = panel.persisted
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.equal(panel.find({ type: 'Callout' })?.text, '1 個派工中斷了')
+    assert.equal(panel.findAll({ type: 'ListItem' })[0].props.description, '派工 · 品牌網站 / 頁面排版')
+    const group = { type: 'Collapsible', label: '派工 4' }
+    assert.equal(panel.find(group)?.props.description, '2 工作中 · 1 完成 · 1 中斷')
+    await panel.toggle(group)
+    assert.ok(panel.find({ text: '品牌網站 / 頁面排版 派出' }))
+    assert.ok(panel.find({ text: '商店 / 訂單測試 派出' }))
+    assert.equal(panel.findAll({ type: 'ListItem' }).filter(row => row.props.icon === 'hammer').length, 2)
+    assert.ok(panel.find({ text: '中斷' }))
   } finally { await panel.unmount() }
-  const reopened = await mount(panelModule, { host, persisted })
+})
+
+test('聚焦工作中顯示主管底下的派工，回到總覽恢復分區', async () => {
+  const requests = scenarios['overview-focus-working'].requests
+  const panel = await mount({ default: OverviewTab, setup: setupTab }, { host: mockHost({ requests }) })
   try {
-    assert.ok(reopened.find({ text: '隱藏 4 個主管派的' }))
-    await reopened.press({ text: '顯示預設項目' })
-    assert.deepEqual(reopened.findAll({ type: 'ListItem' }).map(row => row.props.icon), ['bell', 'check', 'hammer'])
-    assert.ok(reopened.find({ text: '隱藏 1 個閒置' }))
-  } finally { await reopened.unmount() }
+    assert.deepEqual(panel.errors, [])
+    assert.ok(panel.find({ text: '只看：工作中' }))
+    assert.deepEqual(panel.findAll({ type: 'ListItem' }).map(row => row.props.icon), ['bot', 'hammer', 'hammer'])
+    assert.equal(panel.findAll({ type: 'Collapsible' }).length, 0)
+    await panel.press({ text: '回到總覽' })
+    assert.ok(panel.find({ type: 'Collapsible', label: '派工 4' }))
+  } finally { await panel.unmount() }
+})
+
+test('聚焦空清單仍可返回，再點同一分類會取消聚焦', async () => {
+  for (const repeat of [false, true]) {
+    const panel = await mount({ default: OverviewTab, setup: ctx => {
+      focusState('waiting')
+      if (repeat) focusState('waiting')
+      setupTab(ctx)
+    } }, { host: mockHost({ requests: scenarios['overview-empty'].requests }) })
+    try {
+      if (!repeat) {
+        assert.equal(panel.find({ type: 'EmptyState' })?.props.title, '目前沒有等你處理的 Agent')
+        await panel.press({ text: '回到總覽' })
+      }
+      assert.equal(panel.find({ type: 'EmptyState' })?.props.title, '目前沒有 Agent 或背景程式')
+    } finally { await panel.unmount() }
+  }
 })
 
 test('面板隱藏時不請求清單', async () => {
@@ -209,39 +210,20 @@ test('PR 清單被截斷且無匹配時，完整刷新後才顯示空清單', as
 })
 
 
-test('預設隱藏閒置，切換同時套用兩張清單並跨掛載保存', async () => {
+test('只有閒置項目時，保留摺疊區並分批顯示超過五列的清單', async () => {
   const requests = scenarios['overview-waiting'].requests
-  const panelModule = { default: OverviewTab, setup: setupTab }
-  const panel = await mount(panelModule, { host: mockHost({ requests }) })
-  let persisted
+  const idle = requests['overview.board'].agents.find(a => a.state === 'idle')!
+  const agents = Array.from({ length: 8 }, (_, id) => ({ ...idle, id }))
+  const host = mockHost({ requests: { ...requests, 'overview.board': { ...requests['overview.board'], agents, background: [] } } })
+  const panel = await mount({ default: OverviewTab, setup: setupTab }, { host })
   try {
-    await panel.toggle({ type: 'Collapsible', label: '工作區 3' })
-    const idleRows = () => panel.findAll({ type: 'ListItem' }).filter(node => node.props.title === '文件 / 閒置範例')
-    assert.equal(idleRows().length, 0)
-    assert.ok(panel.find({ text: '隱藏 1 個閒置' }))
-    assert.ok(!panel.find({ text: '隱藏 2 個閒置' }))
-    await panel.press({ label: '篩選狀態' })
-    await panel.toggle({ label: '閒置' })
-    assert.equal(idleRows().length, 2)
-    assert.ok(!panel.find({ text: '隱藏 1 個閒置' }))
-    for (const label of ['等你', 'Agent 工作中', '完成未讀', '背景執行', '閒置']) await panel.toggle({ label })
-    assert.ok(panel.find({ type: 'EmptyState' }))
-    // 全部篩掉時，一鍵回到預設篩選（閒置仍隱藏）。
-    await panel.press({ text: '顯示預設項目' })
-    assert.ok(!panel.find({ type: 'EmptyState' }))
-    assert.equal(idleRows().length, 0)
-    assert.ok(panel.find({ text: '隱藏 1 個閒置' }))
-    for (const label of ['等你', 'Agent 工作中', '完成未讀', '背景執行']) await panel.toggle({ label })
-    assert.ok(panel.find({ type: 'EmptyState' }))
-    await panel.toggle({ label: '閒置' })
-    persisted = panel.persisted
+    assert.equal(panel.find({ type: 'EmptyState' })?.props.title, '目前沒有需要查看的動態')
+    await panel.toggle({ type: 'Collapsible', label: '閒置 8' })
+    assert.equal(panel.findAll({ type: 'ListItem' }).length, 5)
+    await panel.press({ text: '顯示其餘 3 個' })
+    assert.equal(panel.findAll({ type: 'ListItem' }).length, 8)
+    assert.ok(panel.find({ type: 'Collapsible', label: '工作區 4' }))
   } finally { await panel.unmount() }
-  const reopened = await mount(panelModule, { host: mockHost({ requests }), persisted })
-  try {
-    const titles = reopened.findAll({ type: 'ListItem' }).map(node => node.props.title)
-    assert.ok(titles.includes('文件 / 閒置範例'))
-    assert.ok(!titles.includes('商店 / 結帳流程'))
-  } finally { await reopened.unmount() }
 })
 
 test('網站只算本機最深工作區，去重並保留埠號，不傳命令或路徑', async () => {
@@ -430,19 +412,17 @@ test('Docker 無法連線不影響程序取樣', async () => {
   assert.deepEqual(await sample(), [])
 })
 
-test('舊版 site 篩選與長回合提示，閒置不隱藏背景列', async () => {
+test('忽略舊版篩選，保留長回合提示與各類背景列', async () => {
   const host = mockHost({ requests: scenarios['overview-background'].requests })
   const panel = await mount({ default: OverviewTab, setup: setupTab }, { host, persisted: { plugin: {
-    'overview.filters': { waiting: true, working: true, unread: true, site: false, idle: false }
+    'overview.filters': { working: false, site: false }, 'overview.showDispatched': false
   } } })
   try {
     assert.deepEqual(panel.errors, [])
-    const rows = () => panel.findAll({ type: 'ListItem' })
-    assert.deepEqual(rows().map(r => r.props.description), ['回合超過 2 小時沒結束，工作區還有背景程式', '回合超過 2 小時沒結束'])
-    assert.equal(panel.findAll({ type: 'Text' }).filter(r => r.props.tone === 'warning').length, 2)
-    await panel.press({ label: '篩選狀態' })
-    await panel.toggle({ label: '背景執行' })
-    assert.deepEqual(rows().map(r => r.props.icon), ['bot', 'hammer', 'globe', 'terminal', 'package'])
+    const rows = panel.findAll({ type: 'ListItem' })
+    assert.deepEqual(rows.slice(0, 2).map(r => r.props.description), ['回合超過 2 小時沒結束，工作區還有背景程式', '派工 · 回合超過 2 小時沒結束'])
+    assert.equal(panel.findAll({ type: 'Text' }).filter(row => row.props.tone === 'warning' && !row.props.muted).length, 2)
+    assert.deepEqual(rows.map(r => r.props.icon), ['bot', 'hammer', 'globe', 'terminal', 'package'])
   } finally { await panel.unmount() }
 })
 
@@ -521,122 +501,5 @@ test('lsof cwd 空白時摘要和清單都標記背景不可讀', async () => {
   try {
     assert.equal((await worker.request('overview.summary')).backgroundUnavailable, true)
     assert.equal((await worker.request('overview.board')).backgroundUnavailable, true)
-  } finally { await worker.deactivate() }
-})
-
-const cliAgent = {
-  hostId: 'local', worktreeId: 'repo::/work', agent: 'Claude', state: 'working',
-  title: '【子代理】私密任務', lastAssistantMessage: '私密回覆'
-}
-
-test('CLI 只配對本機同路徑與同類型，混合群組須由原始狀態唯一確定標記', async () => {
-  const personal = { ...cliAgent, title: '一般工作' }
-  const agents = [
-    cliAgent, { ...cliAgent, agent: 'CLAUDE' }, { ...personal, state: 'done' },
-    { ...cliAgent, state: 'blocked' }, { ...personal, state: 'waiting' },
-    { ...cliAgent, agent: 'codex' }, { ...personal, agent: 'codex' },
-    { ...cliAgent, agent: 'other', hostId: 'ssh:test' },
-    { ...personal, agent: 'manual' }, { ...personal, agent: 'manual', state: 'done' }
-  ]
-  const groups = await dispatchSampler(new AbortController().signal,
-    async () => JSON.stringify({ ok: true, result: { agents } }))()
-  const local = { path: '/work', hostId: 'local' }
-  const host = hostCounts()
-  for (const row of agents) host.add(local, row.agent, row.state)
-  for (const row of agents) host.add({ ...local, path: '/work/sub' }, row.agent, row.state)
-  assert.deepEqual(['working', 'done', 'blocked', 'waiting', 'unknown'].map(state =>
-    matchesDispatch(groups, host.counts, local, 'claude', state)), [true, false, true, false, false])
-  for (const agent of ['codex', 'other', 'manual', null]) {
-    assert.equal(matchesDispatch(groups, host.counts, local, agent, 'working'), false)
-  }
-  assert.equal(matchesDispatch(groups, host.counts, { ...local, path: '/work/sub' }, 'claude', 'working'), false)
-  assert.equal(matchesDispatch(groups, host.counts, { ...local, hostId: 'ssh:test' }, 'claude', 'working'), false)
-})
-
-test('沒有 host 標題也能標記整組派工，CLI 私密內容不傳到面板，12 秒後失敗即清除標記', async () => {
-  let handle: FeatureHandle
-  let now = 0
-  let reads = 0
-  const feature = createOverviewFeature(() => async () => [], signal => dispatchSampler(signal, async () => {
-    if (++reads > 1) throw new Error('CLI unavailable')
-    return JSON.stringify({ ok: true, result: { agents: [cliAgent, { ...cliAgent, state: 'done' }] } })
-  }, () => now))
-  const host = mockHost({ results: {
-    'workspace.list': { workspaces: [{ id: 'one', name: '工作', kind: 'worktree', path: '/work', branch: null, hostId: null }], truncated: false },
-    'agents.list': { agents: (['working', 'waiting'] as const).map(state => ({
-      title: null, task: null, terminalId: null, state, stateStartedAt: 1, agent: 'claude'
-    })) }
-  } })
-  const worker = await mountWorker({
-    default: async orca => { handle = await feature.start(orca) },
-    deactivate: () => handle.dispose()
-  }, { host })
-  try {
-    assert.equal(reads, 0)
-    for (now of [0, 11_999, 12_000]) {
-      await worker.request('overview.summary')
-      const board = await worker.request('overview.board')
-      assert.deepEqual(board.agents.map(a => a.dispatched), now < 12_000 ? [true, true] : [false, false])
-      assert.equal(board.partial, false)
-      assert.equal(JSON.stringify(board).includes('私密'), false)
-      assert.equal(reads, now < 12_000 ? 1 : 2)
-    }
-  } finally { await worker.deactivate() }
-})
-
-test('兩端路徑統一 NFC 並移除尾斜線，總數或混合群組的狀態筆數不符時不套用', async () => {
-  const local = { path: '/café/', hostId: 'local' }
-  const row = { ...cliAgent, worktreeId: 'repo::/cafe\u0301//' }
-  const read = (agents: typeof row[]) => dispatchSampler(new AbortController().signal,
-    async () => JSON.stringify({ ok: true, result: { agents } }))()
-  const host = hostCounts()
-  host.add(local, 'claude', 'working')
-  const one = await read([row])
-  assert.equal(matchesDispatch(one, host.counts, local, 'Claude', 'working'), true)
-  host.add({ ...local, path: '/cafe\u0301' }, 'CLAUDE', 'working')
-  assert.equal(matchesDispatch(one, host.counts, local, 'Claude', 'working'), false)
-  const mixed = await read([row, { ...row, state: 'done', title: '一般工作' }])
-  assert.equal(matchesDispatch(mixed, host.counts, local, 'Claude', 'working'), false)
-})
-
-test('快取期間狀態互換，事件只清除快取，下一次收集才重新配對', async () => {
-  let handle: FeatureHandle
-  let reads = 0
-  let swapped = false
-  const feature = createOverviewFeature(() => async () => [], signal => dispatchSampler(signal, async () => {
-    reads++
-    const agents = [
-      { ...cliAgent, state: swapped ? 'done' : 'working' },
-      { ...cliAgent, title: '一般工作', state: swapped ? 'working' : 'done' }
-    ]
-    return JSON.stringify({ ok: true, result: { agents } })
-  }, () => 0))
-  const agent = { title: null, terminalId: null, agent: 'claude', stateStartedAt: 1 }
-  const host = mockHost({ results: {
-    'workspace.list': { workspaces: [{ id: 'one', name: '工作', kind: 'worktree', path: '/work', branch: null, hostId: 'local' }], truncated: false },
-    'agents.list': { agents: [{ ...agent, state: 'working' }, { ...agent, state: 'done' }] }
-  } })
-  const worker = await mountWorker({
-    default: async orca => { handle = await feature.start(orca) },
-    deactivate: () => handle.dispose()
-  }, { host })
-  const flags = async () => {
-    await worker.request('overview.summary')
-    return (await worker.request('overview.board')).agents.map(a => a.dispatched)
-  }
-  try {
-    assert.deepEqual(await flags(), [true, false])
-    swapped = true
-    host.respond('agents.list', { agents: [{ ...agent, state: 'done' }, { ...agent, state: 'working' }] })
-    await worker.emit('agent.status.changed', { workspaceId: 'one', paneKey: 'pane', receivedAt: 1, state: 'done' })
-    assert.equal(reads, 1)
-    assert.deepEqual(await flags(), [false, true])
-    assert.equal(reads, 2)
-    await worker.emit('workspace.changed', { context: null })
-    assert.equal(reads, 2)
-    assert.deepEqual(await flags(), [false, true])
-    assert.equal(reads, 3)
-    host.respond('agents.list', { agents: [{ ...agent, state: 'working' }, { ...agent, state: 'done' }, { ...agent, state: 'done' }] })
-    assert.deepEqual(await flags(), [false, false, false])
   } finally { await worker.deactivate() }
 })

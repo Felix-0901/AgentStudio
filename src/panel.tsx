@@ -1,10 +1,10 @@
-// 右側邊欄外殼（主管維護）：最上方固定顯示「等你 / 完成未讀 / Agent 工作中 / 背景執行」，下面用分頁切換各功能。
+// 右側邊欄外殼（主管維護）：最上方固定顯示「等你 / 完成未讀 / Agent 工作中 / 背景執行」，按一下只看該類，再按一次回到總覽；下面用分頁切換各功能。
 // 各分頁的內容由 src/features/<id>/tab.tsx 提供：default export 元件，選擇性 export setupTab(ctx, selectedTab)；
 // selectedTab 是目前選中的分頁 id，分頁沒被選中時可以略過刷新。
 import { atom, Button, Heading, plugin, read, Row, set, Stack, Tab, Tabs, Text, type PanelContext } from 'orca'
 import type { EnabledFeatures } from './core/protocol'
 import CleanupTab, { setupTab as setupCleanup } from './features/cleanup/tab'
-import OverviewTab, { focusState, icons, labels, summary, summaryStates, setupTab as setupOverview } from './features/overview/tab'
+import OverviewTab, { clearFocus, focus, focusState, icons, labels, summary, summaryStates, setupTab as setupOverview } from './features/overview/tab'
 import ResourcesTab, { setupTab as setupResources } from './features/resources/tab'
 import SkillsTab, { setupTab as setupSkills } from './features/skills/tab'
 
@@ -23,6 +23,8 @@ function applyFeatures(next: EnabledFeatures): void {
 }
 
 function selectTab(value: string): void {
+  // 從其他分頁切回總覽時一律回到完整總覽；聚焦只由上方按鈕觸發。
+  if (value === 'overview' && read(activeTab) !== 'overview') clearFocus()
   set(selectedTab, value)
   set(activeTab, value)
 }
@@ -42,6 +44,7 @@ export function setup(ctx: PanelContext): void {
 export default function Panel() {
   const enabled = read(features)
   const counts = read(summary)
+  const focused = read(focus)
   if (!enabled) return <Text muted>載入中…</Text>
 
   const tabs = [
@@ -75,9 +78,10 @@ export default function Panel() {
           {summaryStates.map(state => {
             const count = counts?.[state]
             const unavailable = count == null || (state === 'background' && counts?.backgroundUnavailable)
-            return <Button key={state} variant="ghost" size="sm" icon={icons[state]} tooltip={labels[state]}
+            return <Button key={state} variant={focused === state ? 'solid' : 'outline'} size="sm" icon={icons[state]}
+              tooltip={labels[state] + (focused === state ? '（再按一次回到總覽）' : '')}
               tone={state === 'waiting' && (count ?? 0) > 0 ? 'warning' : 'neutral'}
-              onPress={() => { focusState(state); selectTab('overview') }}>
+              onPress={() => { selectTab('overview'); focusState(state) }}>
               {unavailable ? '—' : String(count)}
             </Button>
           })}

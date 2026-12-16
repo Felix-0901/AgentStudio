@@ -8,10 +8,11 @@ export {}
 export type EnabledFeatures = Record<FeatureId, boolean>
 
 export interface OverviewSummary {
-  /** 需要人處理的 Agent 數（Orca 的 blocked 或 waiting）。 */
+  /** 需要人處理的 Agent 數（Orca 的 blocked、waiting 或 permission），包含派工。 */
   waiting: number
+  /** 工作中的列數：自己開的 Agent 各算一個；主管底下有派工在跑時，主管連同派工只算一個。 */
   working: number
-  /** 已完成但使用者還沒看過的 Agent 數（Agent 狀態 done，且所在工作區 Orca 標記為未讀）。 */
+  /** 已完成且使用者還沒看過的 Agent 數（逐個 Agent 判斷）。派工正常完成不算在內，改收進總覽的派工區。 */
   unread: number
   /** 本機工作區的背景執行列數；與 Agent 狀態分開計算，不計入 working。 */
   background: number

@@ -343,8 +343,9 @@ test('只對 Orca 下超過一分鐘的候選取樣，依工作區合併包裝�
     calls.push(file)
     if (file === '/bin/ps') return [
       '2 1 3-02:00:00 /Applications/Orca.app/Contents/MacOS/Orca --flag',
-      '3 2 03:00 codex', '4 3 03:00 npm run dev', '5 4 03:00 /bin/zsh -c vite preview', '6 5 02:59 node /secret/vite preview',
-      '7 3 01:00 python old.py', '8 1 03:00 vite', '9 3 01:01 tsc -w', '10 2 02:00 vitest',
+      '21 1 03:10 /Users/example/Library/Application Support/orca/daemon-host/current/Orca Agents --listen',
+      '22 21 03:05 /Applications/Orca.app/Contents/MacOS/orca-provider-exec', '3 22 03:00 codex', '4 3 03:00 npm run dev', '5 4 03:00 /bin/zsh -c vite preview', '6 5 02:59 node /secret/vite preview',
+      '7 3 01:00 python old.py', '8 99 03:00 vite', '9 3 01:01 tsc -w', '10 2 02:00 vitest',
       '11 3 02:00 pnpm run build', '12 11 01:40 node tasks.js', '13 3 01:40 python script.py',
       '14 2 01:30 python secret.py', '15 3 02:00 /bin/ps', '16 2 02:00 /usr/sbin/lsof',
       '17 2 02:00 node mcp-server', '18 3 02:00 chromium', '19 2 01:00 vite', '20 2 00:59 node'
@@ -387,4 +388,82 @@ test('舊版 site 篩選與長回合提示，閒置不隱藏背景列', async ()
     await panel.toggle({ label: '背景執行' })
     assert.deepEqual(rows().map(r => r.props.icon), ['bot', 'bot', 'globe', 'terminal', 'package'])
   } finally { await panel.unmount() }
+})
+
+async function sampleTree(lines: string[], listeners = '', outside = 0) {
+  const selected: string[] = []
+  const sample = backgroundSampler(new AbortController().signal, async (file, args) => {
+    if (file === '/bin/ps') return lines.join('\n')
+    const pids = args[args.indexOf('-p') + 1]
+    selected.push(pids)
+    return args.includes('-d') ? pids.split(',').map(pid => 'p' + pid + '\nn' + (+pid === outside ? '/other' : '/w')).join('\n') : listeners
+  }, Date.now, '')
+  const samples = await sample()
+  assert.ok(samples)
+  return { selected, rows: matchBackground([{ id: 'w', name: 'W', path: '/w', hostId: null }], samples ?? []) }
+}
+
+test('主程序不存在也辨識多棵 ppid 1 daemon 樹，排除根本身與其他 App', async () => {
+  const { selected, rows } = await sampleTree([
+    '2 1 05:00 /Library/Application Support/orca/daemon-host/v2/host --listen',
+    '3 1 05:00 Orca Agents', '4 1 05:00 /another/orca-terminal-host --listen',
+    '5 2 02:00 node worker.js', '6 3 02:00 tsc -w', '7 4 02:00 vitest',
+    '8 1 04:00 /bin/tool /orca/daemon-host/arg', '9 8 02:00 vite'
+  ])
+  assert.deepEqual(selected, ['5,6,7', '5,6,7'])
+  assert.deepEqual(rows.map(r => r.kind), ['腳本', '監看', '測試'])
+})
+
+test('脫離的網站須有監聽埠與本機工作區，僅查候選 runtime 或 dev-server', async () => {
+  const { selected, rows } = await sampleTree([
+    '2 1 10:00 /Applications/Orca.app/Contents/MacOS/Orca', '3 1 05:00 /opt/bin/node app.js',
+    '4 1 04:00 /usr/bin/python3.12 -m http.server', '5 1 03:00 deno run app.ts', '6 1 02:00 bun run app.ts',
+    '7 1 01:30 vite preview', '8 1 05:00 python job.py', '9 1 02:00 /bin/other node',
+    '10 1 05:00 node worker.js', '11 1 02:00 vite', '12 1 01:00 node server.js', '13 8 02:00 node app.js'
+  ], [3, 4, 5, 6, 7, 9, 10, 12, 13].map(pid => 'p' + pid + '\nn*:' + (4184 + pid)).join('\n'), 10)
+  assert.deepEqual(selected, Array(2).fill('3,4,5,6,7,8,10,11'))
+  assert.deepEqual(rows.map(r => [r.kind, r.port, r.count]), [['網站', 4187, 5]])
+})
+
+test('所有 Orca 根都不存在時只查 dev-server，仍須監聽', async () => {
+  const { selected, rows } = await sampleTree(['2 1 01:10 node server.js', '3 2 01:10 vite', '4 2 01:10 next dev'],
+    'p2\nn*:4186\np3\nn*:4187')
+  assert.deepEqual(selected, ['3,4', '3,4'])
+  assert.deepEqual(rows.map(r => r.port), [4187])
+})
+
+test('turbo 和 concurrently 包裝網站不重算，腳本不按目錄名分類', async () => {
+  const { rows } = await sampleTree([
+    '2 1 10:00 orca-terminal-host', '3 2 05:00 turbo run dev', '4 3 04:00 node .bin/concurrently vite',
+    '5 4 03:00 node .bin/vite', '6 2 02:00 node build/index.js', '7 2 02:00 python /test/tool.py',
+    '8 2 02:00 node /watch/test/build/worker.js', '9 2 02:00 npm run build', '10 2 02:00 vite build',
+    '11 2 02:00 bun test', '12 2 02:00 pnpm run test:unit'
+  ], 'p3\nn*:9999\np5\nn*:4187')
+  assert.equal(rows[0].port, 4187)
+  assert.deepEqual(rows.map(r => [r.kind, r.count]), [['網站', 1], ['腳本', 3], ['建置', 2], ['測試', 2]])
+})
+
+test('同工作區多網站顯示額外數量', async () => {
+  const requests = scenarios['overview-waiting'].requests
+  const board = requests['overview.board']
+  const host = mockHost({ requests: { ...requests, 'overview.board': { ...board,
+    background: [{ ...board.background[0], port: 4187, count: 2 }]
+  } } })
+  const panel = await mount({ default: OverviewTab, setup: setupTab }, { host })
+  try { assert.ok(panel.find({ text: ':4187 +1' })) }
+  finally { await panel.unmount() }
+})
+
+test('lsof cwd 空白時摘要和清單都標記背景不可讀', async () => {
+  const feature = createOverviewFeature(signal => backgroundSampler(signal, async file =>
+    file === '/bin/ps' ? '2 1 03:00 vite' : '', Date.now, ''))
+  let handle: FeatureHandle
+  const worker = await mountWorker({
+    default: async orca => { handle = await feature.start(orca) },
+    deactivate: () => handle.dispose()
+  }, { host: mockHost({ results: { 'workspace.list': { workspaces: [], truncated: false } } }) })
+  try {
+    assert.equal((await worker.request('overview.summary')).backgroundUnavailable, true)
+    assert.equal((await worker.request('overview.board')).backgroundUnavailable, true)
+  } finally { await worker.deactivate() }
 })

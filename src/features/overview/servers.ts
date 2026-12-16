@@ -58,11 +58,22 @@ function ancestors(process: Process, processes: Map<number, Process>) {
   return [...seen]
 }
 
+// macOS ps prints unquoted executable paths, including "Application Support" and "Orca Agents".
+function isOrcaRoot(command: string) {
+  const [path] = command.split(/\s+(?=[/-])/, 1)
+  return path.startsWith('/') && (path.includes('/orca/daemon-host/') || /\/Orca\.app\/Contents\/MacOS\/Orca(?:\s|$)/.test(path))
+    || /^(?:\/.*\/)?(?:Orca Agents|orca-terminal-host)(?:\s|$)/.test(path)
+}
+
 function scriptKind(command: string): Background['kind'] {
-  if (/\bwatch\b|\bnodemon\b|(?:^|\s)-w(?:\s|$)/.test(command)) return '監看'
-  const kind = classify(command)
-  if (kind === 'test' || /\btest\b/.test(command)) return '測試'
-  if (kind === 'build' || /\bbuild\b/.test(command)) return '建置'
+  const args = command.split(/\s+/)
+  // Tool basenames still matter (e.g. .bin/vitest), but directories are not subcommands.
+  const tools = args.map(arg => arg.slice(arg.lastIndexOf('/') + 1)).join(' ')
+  const kind = classify(tools)
+  const has = (name: string) => args.some(arg => arg === name || (arg.startsWith(name + ':') && !arg.includes('/')))
+  if (has('watch') || args.includes('--watch') || args.includes('-w') || /\bnodemon\b/.test(tools)) return '監看'
+  if (kind === 'test' || has('test')) return '測試'
+  if (kind === 'build' || has('build')) return '建置'
   return '腳本'
 }
 
@@ -93,7 +104,7 @@ export function matchBackground(workspaces: Workspace[], samples: Sample[]): Bac
     for (const parent of sample.parents ?? []) {
       if (kind !== '腳本') break
       const wrapper = wrappers.get(parent)
-      if (wrapper?.workspaceId === w.id) kind = wrapper.kind
+      if (wrapper?.workspaceId === w.id && wrapper.kind !== '網站') kind = wrapper.kind
     }
     const key = w.id + ':' + kind
     const existing = groups.get(key)
@@ -131,14 +142,18 @@ export function backgroundSampler(signal: AbortSignal, execute = run, now = Date
     signal.throwIfAborted()
     const at = now()
     const all = [...processes.values()]
-    const orca = all.find(p => /^\/.*\/Orca\.app\/Contents\/MacOS\/Orca(?:\s|$)/.test(p.command))
+    const roots = new Set(all.filter(p => isOrcaRoot(p.command)).map(p => p.pid))
     const candidates = all.flatMap(p => {
-      if (p.elapsed <= 60 || /^(?:\/\S+\/)?(?:ps|lsof|-?(?:zsh|bash|sh|fish))(?:\s|$)/.test(p.command)) return []
+      if (roots.has(p.pid) || p.elapsed <= 60 || /^(?:\/\S+\/)?(?:ps|lsof|-?(?:zsh|bash|sh|fish))(?:\s|$)/.test(p.command)) return []
       const kind = classify(p.command)
       if (['agent', 'mcp', 'shell', 'shared', 'browser'].includes(kind)) return []
       const parents = ancestors(p, processes)
-      if (orca ? !parents.includes(orca.pid) : kind !== 'dev-server') return []
-      return [{ ...p, parents }]
+      const owned = parents.some(pid => roots.has(pid))
+      // launchd adopts detached servers. Only inspect plausible runtimes, and require LISTEN below.
+      const runtime = /^(?:\/\S+\/)?(?:node|bun|deno|python[\d.]*)(?:\s|$)/.test(p.command)
+      const detached = p.ppid === 1 && (kind === 'dev-server' || runtime)
+      if (!owned && !(roots.size ? detached : kind === 'dev-server')) return []
+      return [{ ...p, parents, owned }]
     })
     // Use the fourth parseDockerPs column for uptime. Do not request container names.
     const format = '{{.ID}}\t{{.Label "com.docker.compose.project.working_dir"}}\t\t{{.Status}}'
@@ -154,13 +169,13 @@ export function backgroundSampler(signal: AbortSignal, execute = run, now = Date
       const cwds = parseLsof(dirs)
       if (!cwds.size) throw new Error('cwd unavailable')
       const ports = parseLsof(listeners)
-      for (const { pid, command, elapsed, parents } of candidates) {
+      for (const { pid, command, elapsed, parents, owned } of candidates) {
         const cwd = cwds.get(pid)
         if (!cwd) continue
         const number = Number(ports.get(pid)?.match(/:(\d+)$/)?.[1])
         const port = number > 0 && number <= 65535 ? number : undefined
-        if (!orca && !port) continue
-        const wrapperPid = !port && /(?:^|[\s/])(?:npm|pnpm|npx|yarn)(?:-cli)?(?:\.[cm]?js)?(?:\s|$)/.test(command) ? pid : undefined
+        if (!owned && !port) continue
+        const wrapperPid = /(?:^|[\s/])(?:npm|pnpm|npx|yarn|turbo|concurrently)(?:-cli)?(?:\.[cm]?js)?(?:\s|$)/.test(command) ? pid : undefined
         rows.push({ cwd, parents, wrapperPid, port, kind: port ? '網站' : scriptKind(command), startedAt: at - elapsed * 1000 })
       }
     }

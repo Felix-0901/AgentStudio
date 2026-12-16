@@ -77,7 +77,8 @@ function item(row: Entry | Background, i: number, hasBackground: boolean) {
   if (row.state === 'background') {
     const icon = row.kind === '網站' ? 'globe' : row.kind === '容器' ? 'package' : 'terminal'
     const name = row.port ? ':' + row.port : row.kind
-    const count = row.kind === '容器' || row.count > 1 ? ' ' + row.count : ''
+    const count = row.kind === '網站' && row.count > 1 ? ' +' + (row.count - 1)
+      : row.kind === '容器' || row.count > 1 ? ' ' + row.count : ''
     return <ListItem key={'background-' + row.workspaceId + '-' + row.kind} icon={icon} title={row.title}
       onPress={() => open(row)}>
       <Row gap="xs">

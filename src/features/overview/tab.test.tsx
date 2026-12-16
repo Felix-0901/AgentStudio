@@ -1,7 +1,7 @@
 // Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
 import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import type { FeatureHandle } from '../../contracts/feature'
-import { classify, cleanTaskTitle, compare, pulls, summarize } from './model'
+import { classify, cleanTaskTitle, compare, isDispatched, pulls, summarize } from './model'
 import { createOverviewFeature } from './worker'
 import { matchBackground, run, elapsedSeconds, backgroundSampler } from './servers'
 import OverviewTab, { setupTab } from './tab'
@@ -15,6 +15,15 @@ test('等你排在工作中與閒置前，摘要按 Agent 計數', () => {
   })).sort(compare)
   assert.deepEqual(rows.map(r => r.state), ['waiting', 'waiting', 'unread', 'working', 'idle'])
   assert.deepEqual(summarize(rows, []), { waiting: 2, working: 1, unread: 1, background: 0 })
+})
+
+test('派工辨識只接受開頭的中文標記或任意位置的英文派工句', () => {
+  for (const title of ['  【子代理】排版', '\n你是執行者：測試', 'Orca. YOU ARE A dispatched Worker.']) {
+    assert.equal(isDispatched(title), true)
+  }
+  for (const title of ['', '調整版面', '【其他標記】測試', '討論【子代理】和你是執行者']) {
+    assert.equal(isDispatched(title), false)
+  }
 })
 
 test('清理交辦標記與固定前綴，並縮短任務標題', () => {
@@ -47,10 +56,15 @@ test('摘要只有在計數變動時才送出', async () => {
   }, { host })
   try {
     assert.deepEqual(await w.request('overview.summary'), { waiting: 1, working: 0, unread: 0, background: 0 })
+    assert.equal((await w.request('overview.board')).agents[0].dispatched, false)
     await w.request('overview.summary')
-    host.respond('agents.list', { agents: [{ state: 'working', terminalId: null, title: '測試', agent: 'codex', stateStartedAt: 1 }] })
+    host.respond('agents.list', { agents: [{ state: 'working', terminalId: null, title: '測試', agent: 'codex',
+      stateStartedAt: 1, task: { title: '【子代理】修正排版' } }] })
     await w.request('overview.summary')
-    host.respond('agents.list', { agents: [{ state: 'done', terminalId: null, title: '測試', agent: 'codex', stateStartedAt: 2 }] })
+    const [working] = (await w.request('overview.board')).agents
+    assert.equal(working.dispatched, true)
+    assert.equal(working.taskTitle, '修正排版')
+    host.respond('agents.list', { agents: [{ state: 'done', terminalId: null, title: 'You are a dispatched worker', agent: 'codex', stateStartedAt: 2 }] })
     const workspace = { id: 'one', name: '測試', kind: 'worktree', path: '/w/one', branch: 'main', hostId: 'local' } as const
     host.respond('workspace.list', { workspaces: [{ ...workspace, status: {
       state: 'done', unread: true, terminalCount: 1, lastActivityAt: 2
@@ -58,6 +72,7 @@ test('摘要只有在計數變動時才送出', async () => {
     assert.deepEqual(await w.request('overview.summary'), { waiting: 0, working: 0, unread: 1, background: 0 })
     const board = await w.request('overview.board')
     assert.equal(board.agents[0].state, 'unread')
+    assert.equal(board.agents[0].dispatched, true)
     assert.equal(board.spaces[0].state, 'unread')
     host.respond('workspace.list', { workspaces: [{ ...workspace, status: {
       state: 'done', unread: false, terminalCount: 1, lastActivityAt: 2
@@ -124,6 +139,38 @@ test('總覽點擊 Agent 跳到終端', async () => {
     await v.press(v.findAll({ type: 'ListItem' })[0])
     assert.deepEqual(opened, { workspaceId: 'one', terminalId: 'term' })
   } finally { await v.unmount() }
+})
+
+test('派工篩選保留狀態圖示、跨掛載隱藏所有派工列並可重設', async () => {
+  const requests = scenarios['overview-waiting'].requests
+  const board = requests['overview.board']
+  const agents = board.agents.map(row => ({ ...row, dispatched: true }))
+  const host = mockHost({ requests: { ...requests, 'overview.board': { ...board, agents, background: [] },
+    'overview.summary': { ...requests['overview.summary'], background: 0 } } })
+  const panelModule = { default: OverviewTab, setup: setupTab }
+  const panel = await mount(panelModule, { host, persisted: { plugin: {
+    'overview.filters': { waiting: true, working: true, unread: true, background: true, idle: true }
+  } } })
+  const checkbox = { label: '主管派的 Agent' }
+  let persisted
+  try {
+    await panel.press({ label: '篩選狀態' })
+    assert.equal(panel.find(checkbox)?.props.checked, true)
+    const rows = panel.findAll({ type: 'ListItem' })
+    assert.deepEqual(rows.map(row => row.props.icon), ['bell', 'check', 'hammer', 'pause'])
+    assert.deepEqual(rows.map(row => row.props.title), agents.map(row => row.title))
+    await panel.toggle(checkbox)
+    assert.equal(panel.findAll({ type: 'ListItem' }).length, 0)
+    assert.ok(panel.find({ text: '隱藏 4 個主管派的' }))
+    persisted = panel.persisted
+  } finally { await panel.unmount() }
+  const reopened = await mount(panelModule, { host, persisted })
+  try {
+    assert.ok(reopened.find({ text: '隱藏 4 個主管派的' }))
+    await reopened.press({ text: '顯示預設項目' })
+    assert.deepEqual(reopened.findAll({ type: 'ListItem' }).map(row => row.props.icon), ['bell', 'check', 'hammer'])
+    assert.ok(reopened.find({ text: '隱藏 1 個閒置' }))
+  } finally { await reopened.unmount() }
 })
 
 test('面板隱藏時不請求清單', async () => {
@@ -393,7 +440,7 @@ test('舊版 site 篩選與長回合提示，閒置不隱藏背景列', async ()
     assert.equal(panel.findAll({ type: 'Text' }).filter(r => r.props.tone === 'warning').length, 2)
     await panel.press({ label: '篩選狀態' })
     await panel.toggle({ label: '背景執行' })
-    assert.deepEqual(rows().map(r => r.props.icon), ['bot', 'bot', 'globe', 'terminal', 'package'])
+    assert.deepEqual(rows().map(r => r.props.icon), ['bot', 'hammer', 'globe', 'terminal', 'package'])
   } finally { await panel.unmount() }
 })
 

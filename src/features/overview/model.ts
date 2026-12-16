@@ -17,6 +17,11 @@ export function compare(a: Entry | Background, b: Entry | Background) {
   return rank[a.state] - rank[b.state] || started(b) - started(a) || a.title.localeCompare(b.title)
 }
 
+export function isDispatched(title: string): boolean {
+  const raw = title.trimStart()
+  return raw.startsWith('【子代理】') || raw.startsWith('你是執行者') || /You are a dispatched worker/i.test(raw)
+}
+
 export function cleanTaskTitle(title: string): string {
   const cleaned = title.trim()
     .replace(/^(?:【[^】]*】\s*)+/u, '')

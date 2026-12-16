@@ -4,7 +4,7 @@ import type { OverviewSummary } from '../../core/protocol'
 export type Summary = OverviewSummary
 export type State = 'waiting' | 'working' | 'unread' | 'idle'
 export type Target = { workspaceId: string; terminalId?: string | null }
-export type Entry = Target & { title: string; detail: string; state: State; stateStartedAt?: number; taskTitle?: string }
+export type Entry = Target & { title: string; detail: string; state: State; stateStartedAt?: number; taskTitle?: string; dispatched?: boolean }
 export type Background = { workspaceId: string; title: string; state: 'background'; kind: '網站' | '監看' | '建置' | '測試' | '腳本' | '容器'; count: number; port?: number; startedAt: number }
 export type Board = { background: Background[]; backgroundUnavailable?: boolean; agents: Entry[]; spaces: Entry[]; partial: boolean }
 export type Pull = Target & { title: string; detail: string; failing: boolean }

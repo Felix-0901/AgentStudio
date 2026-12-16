@@ -4,7 +4,7 @@ import { ORCA_CLI } from '../../core/orca-cli'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { WorkerFeature } from '../../contracts/feature'
 import type { Board, Entry, PullList, State, Summary } from './protocol'
-import { classify, cleanTaskTitle, compare, pulls, summarize } from './model'
+import { classify, cleanTaskTitle, compare, isDispatched, pulls, summarize } from './model'
 import { matchBackground, backgroundSampler, workspaceTitle } from './servers'
 
 function summaryOf(board: Board): Summary {
@@ -32,11 +32,12 @@ async function collect(orca: OrcaWorkerApi, signal: AbortSignal, sample: ReturnT
         const states = new Set<State>()
         for (const a of agents) {
           const state = classify(a.state, w.status?.unread)
+          const rawTitle = a.task?.title || a.title || ''
           states.add(state)
           board.agents.push({
             workspaceId: w.id, terminalId: a.terminalId, state, title,
             detail: a.agent || 'Agent', stateStartedAt: a.stateStartedAt,
-            taskTitle: cleanTaskTitle(a.task?.title || a.title || '')
+            taskTitle: cleanTaskTitle(rawTitle), dispatched: isDispatched(rawTitle)
           })
         }
         if (states.has('waiting')) space.state = 'waiting'

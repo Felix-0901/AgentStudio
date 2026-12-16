@@ -20,7 +20,7 @@ const board: Board = {
 const long = { ...agents[2], stateStartedAt: now - 7_300_000 }
 const active: Board = {
   ...board,
-  agents: [long, { ...long, workspaceId: 'one', title: agents[0].title }, agents[3]],
+  agents: [long, { ...long, dispatched: true, workspaceId: 'one', title: agents[0].title }, agents[3]],
   background: [...board.background,
     { state: 'background', workspaceId: 'four', title: agents[3].title, kind: '監看', count: 1, startedAt: now - 600_000 },
     { state: 'background', workspaceId: 'three', title: agents[1].title, kind: '容器', count: 2, startedAt: now - 3_600_000 }]

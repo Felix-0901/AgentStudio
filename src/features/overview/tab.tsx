@@ -12,6 +12,7 @@ export const icons = { waiting: 'bell', working: 'bot', unread: 'check', backgro
 export const summaryStates = ['waiting', 'unread', 'working', 'background'] as const
 const states = [...summaryStates, 'idle'] as const
 const expanded = atom(false)
+const showDispatched = atom('overview.showDispatched', true, { persist: 'plugin' })
 const defaults = { waiting: true, working: true, unread: true, background: true, idle: false }
 const filters = atom<Record<State, boolean> & { site?: boolean; background?: boolean }>('overview.filters',
   defaults, { persist: 'plugin' })
@@ -19,6 +20,7 @@ const filters = atom<Record<State, boolean> & { site?: boolean; background?: boo
 /** 回到預設篩選（標頭按鈕只看單一類別之後，用來一鍵恢復）。 */
 export function resetFilters() {
   set(filters, { ...defaults })
+  set(showDispatched, true)
 }
 
 export function focusState(state: typeof summaryStates[number]) {
@@ -97,7 +99,8 @@ function item(row: Entry | Background, i: number, hasBackground: boolean) {
   const long = row.state === 'working' && row.stateStartedAt != null && Date.now() - row.stateStartedAt > 7_200_000
   const description = waiting ? [row.detail, row.taskTitle].filter(Boolean).join(' · ')
     : long ? '回合超過 2 小時沒結束' + (hasBackground ? '，工作區還有背景程式' : '') : undefined
-  return <ListItem key={row.terminalId ?? row.workspaceId + '-' + i} icon={icons[row.state]} title={row.title}
+  const icon = row.state === 'working' && row.dispatched ? 'hammer' : icons[row.state]
+  return <ListItem key={row.terminalId ?? row.workspaceId + '-' + i} icon={icon} title={row.title}
     description={description} onPress={() => open(row)}>
     <Text muted={!waiting && !long} tone={waiting || long ? 'warning' : 'neutral'} size="sm">
       {row.stateStartedAt != null ? <RelativeTime at={row.stateStartedAt} format="duration" /> : '—'}
@@ -110,7 +113,11 @@ export default function OverviewTab() {
   const links = read(prs)
   const { site, background, ...agentFilters } = read(filters)
   const selected = { ...agentFilters, background: background ?? site ?? true }
-  const rows = data ? [...data.agents, ...data.background].sort(compare) : []
+  const includeDispatched = read(showDispatched)
+  const agents = data?.agents ?? []
+  const included = includeDispatched ? agents : agents.filter(row => !row.dispatched)
+  const hiddenDispatched = agents.length - included.length
+  const rows = data ? [...included, ...data.background].sort(compare) : []
   const visible = rows.filter(row => selected[row.state])
   const backgroundIds = new Set(data?.background.map(row => row.workspaceId))
   const spaces = data?.spaces.filter(row => selected[row.state] || (selected.background && backgroundIds.has(row.workspaceId)))
@@ -120,6 +127,8 @@ export default function OverviewTab() {
     const count = rows.filter(row => row.state === state).length
     return count ? [count + ' 個' + (/^[A-Za-z]/.test(labels[state]) ? ' ' : '') + labels[state]] : []
   })
+
+  if (hiddenDispatched) hidden.push(hiddenDispatched + ' 個主管派的')
 
   return <Stack gap="md">
     <Row justify="between">
@@ -132,12 +141,13 @@ export default function OverviewTab() {
     {read(expanded) && <Grid columns={2} gap="xs">
       {states.map(state => <Checkbox key={state} label={labels[state]} checked={selected[state]}
         onChange={checked => set(filters, { ...selected, [state]: checked })} />)}
+      <Checkbox label="主管派的 Agent" checked={includeDispatched} onChange={checked => set(showDispatched, checked)} />
     </Grid>}
     {read(error) && <Text tone="danger">{read(error)}</Text>}
     {data?.partial && <Text muted>部分狀態未取得，計數可能不完整。</Text>}
     {data?.backgroundUnavailable && <Text muted>無法讀取背景程式</Text>}
     {!data ? !read(error) && <Text muted>讀取中…</Text> : visible.length ? <List>{visible.map((row, i) => item(row, i, backgroundIds.has(row.workspaceId)))}</List>
-      : rows.length ? <EmptyState title="目前篩選沒有符合的項目" description="其他狀態的項目被篩掉了。">
+      : rows.length || hiddenDispatched ? <EmptyState title="目前篩選沒有符合的項目" description="請調整篩選條件或恢復預設項目。">
         <Button variant="outline" size="sm" icon="filter" onPress={resetFilters}>顯示預設項目</Button>
       </EmptyState>
       : !data.partial && !data.backgroundUnavailable && <EmptyState title="目前沒有 Agent 或背景程式" />}

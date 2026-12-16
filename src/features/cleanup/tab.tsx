@@ -12,7 +12,10 @@ async function refresh() {
   set(error, '')
   set(data, null)
   try {
-    set(data, await plugin.request('cleanup.scan'))
+    const scan = await plugin.request('cleanup.scan')
+    const selected = read(selection)
+    if (selected && !groupSessions(scan.rows).groups[selected].length) set(selection, null)
+    set(data, scan)
   } catch {
     set(error, '檢查失敗，請重試。')
   } finally {
@@ -105,10 +108,11 @@ function rowsList(rows: Session[], running: boolean) {
       : kind === 'secret' ? secrets[0] ?? main
       : kind === 'dirty' ? dirtyReason.exec(main)![1] + ' 檔'
       : kind === 'ahead' && aheadReason.test(main) ? aheadReason.exec(main)![1] + ' 筆'
-      : main
+      : main === '未推送數未知' ? '無上游' : main
     const tone = running ? row.agent === 'waiting' ? 'warning' : undefined
       : kind === 'secret' || main === 'Git 狀態未知' ? 'danger' : undefined
-    const details = [...(running ? reasons : reasons.slice(1)), ...secrets.slice(kind === 'secret' ? 1 : 0)]
+    const remainingReasons = running || main === '未推送數未知' ? reasons : reasons.slice(1)
+    const details = [...remainingReasons, ...secrets.slice(kind === 'secret' ? 1 : 0)]
     if (!running && activity) details.push(activity)
     return <ListItem key={row.workspaceId} title={row.title}
       icon={running ? 'activity' : kind ? categories[kind].icon : main ? 'info' : 'check'}
@@ -118,12 +122,10 @@ function rowsList(rows: Session[], running: boolean) {
   })}</List>
 }
 
-export default function CleanupTab() {
-  const scan = read(data)
-  const selected = read(selection)
+function groupSessions(sessions: Session[]) {
   const groups: Record<Category, Session[]> = { secret: [], dirty: [], ahead: [], running: [], clean: [] }
   const needsAttention: Session[] = []
-  for (const row of scan?.rows ?? []) {
+  for (const row of sessions) {
     const active = row.agent === 'waiting' || row.agent === 'working'
     const issues = new Set(row.reasons.map(category))
     if (active && !issues.has('secret')) groups.running.push(row)
@@ -132,6 +134,13 @@ export default function CleanupTab() {
       for (const kind of issues) if (kind) groups[kind].push(row)
     } else groups.clean.push(row)
   }
+  return { groups, needsAttention }
+}
+
+export default function CleanupTab() {
+  const scan = read(data)
+  const selected = read(selection)
+  const { groups, needsAttention } = groupSessions(scan?.rows ?? [])
   const rows = selected ? groups[selected] : needsAttention
   return <Stack gap="md">
     {scan && <Grid columns={5} gap="xs">
@@ -152,9 +161,6 @@ export default function CleanupTab() {
     {scan && <Stack gap="sm">
       {scan.truncated && <Callout tone="warning" icon="warning">清單不完整</Callout>}
       {rows.length ? rowsList(rows, selected === 'running')
-        : selected ? <EmptyState title="目前分類沒有符合的工作區">
-          <Button icon="close" size="sm" variant="outline" onPress={() => set(selection, null)}>取消篩選</Button>
-        </EmptyState>
         : !scan.truncated && <EmptyState title={scan.rows.length ? '目前沒有待處理的工作區' : '目前沒有工作樹'} />}
       {!selected && scan.rows.length > 0 && <Text muted size="xs">
         {`還有 ${groups.running.length} 個還在跑、${groups.clean.length} 個已乾淨`}

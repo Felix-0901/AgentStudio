@@ -1,3 +1,4 @@
+import { atom } from 'orca'
 import { assert, mockHost, mount, test } from 'orca/testing'
 import { scenarios } from './fixtures'
 import ResourcesTab, { setupTab } from './tab'
@@ -14,6 +15,8 @@ test('renders host and worktree measurements and skips refresh while hidden', as
   try {
     const tree = JSON.stringify(panel.tree())
     for (const label of ['範例工作區', '120%', 'MCP', '開發伺服器', 'Docker', 'Agent', '其他 2 個', '20%', '離線', '壓力偏高', '75%', 'Swap 已用', '記憶體 ▄▄▅▆']) assert.ok(tree.includes(label), label)
+    assert.match(tree, /近 30 分鐘/)
+    assert.ok(tree.indexOf('Swap 已用') < tree.indexOf('記憶體 ▄▄▅▆'))
     assert.deepEqual(panel.findAll({ type: 'Progress' }).map(node => node.props.value), [58, 75, 20])
     assert.deepEqual(panel.findAll({ type: 'Box' }).map(node => node.props.border), ['warning', true, true])
     assert.equal(panel.findAll({ type: 'Callout' }).length, 1)
@@ -84,5 +87,49 @@ test('單張主機卡填滿一欄，壓力嚴重時使用 danger 框線', async 
     assert.equal(panel.find({ type: 'Box' })?.props.border, 'danger')
     assert.equal(panel.find({ type: 'Text', text: '壓力嚴重' })?.props.tone, 'danger')
     assert.match(JSON.stringify(panel.tree()), /尚無工作區用量/)
+  } finally { await panel.unmount() }
+})
+
+
+test('功能設定延遲回應時，按下重新整理後仍會初始化自動更新', async () => {
+  const selected = atom('resources')
+  const fixture = scenarios['resources-busy'].requests
+  let resolveFeatures!: (value: typeof fixture['core.features']) => void
+  const features = new Promise<typeof fixture['core.features']>(resolve => { resolveFeatures = resolve })
+  let requests = 0
+  let start!: () => void
+  const host = mockHost({ requests: {
+    'core.features': () => features,
+    'resources.snapshot': () => {
+      requests++
+      if (requests === 1) resolveFeatures(fixture['core.features'])
+      return fixture['resources.snapshot']
+    }
+  } })
+  const panel = await mount({ default: ResourcesTab, setup: ctx => { start = () => setupTab(ctx, selected) } }, { host })
+  try {
+    start()
+    assert.equal(requests, 0)
+    await panel.press({ type: 'IconButton', label: '重新整理資源' })
+    assert.equal(requests, 2)
+    await panel.post('resources.changed', null)
+    assert.equal(requests, 3)
+  } finally {
+    resolveFeatures(fixture['core.features'])
+    await panel.unmount()
+  }
+})
+
+test('遠端主機的記憶體總量為零時顯示離線', async () => {
+  const sample = scenarios['resources-busy'].requests['resources.snapshot']
+  const machine = { ...sample.machines[1], total: 0 }
+  const host = mockHost({ requests: {
+    'resources.snapshot': { ...sample, machines: [machine] }
+  } })
+  const panel = await mount({ default: ResourcesTab, setup: setupTab }, { host })
+  try {
+    assert.ok(panel.find({ type: 'Text', text: machine.name }))
+    assert.ok(panel.find({ type: 'Text', text: '離線' }))
+    assert.deepEqual(panel.findAll({ type: 'Progress' }), [])
   } finally { await panel.unmount() }
 })

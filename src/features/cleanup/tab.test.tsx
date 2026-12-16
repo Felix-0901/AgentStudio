@@ -73,7 +73,7 @@ test('執行中的工作樹只列一次，疑似機密優先處理並保留跳�
 test('只把 Git 狀態未知標為危險，未提交優先於未推送數未知', async () => {
   const cases = [
     { reasons: ['未推送數未知', '2 個檔案未提交'], icon: 'edit', main: '2 檔', muted: true },
-    { reasons: ['未推送數未知'], icon: 'upload', main: '未推送數未知', muted: true },
+    { reasons: ['未推送數未知'], icon: 'upload', main: '無上游', muted: true },
     { reasons: ['子模組需另查'], icon: 'info', main: '子模組需另查', muted: true },
     { reasons: ['非本機或主機未知，未檢查 Git'], icon: 'info', main: '非本機或主機未知，未檢查 Git', muted: true },
     { reasons: ['2 個檔案未提交', 'Git 狀態未知'], icon: 'info', main: 'Git 狀態未知', muted: false }
@@ -87,6 +87,7 @@ test('只把 Git 狀態未知標為危險，未提交優先於未推送數未知
     const items = v.findAll({ type: 'ListItem' })
     assert.deepEqual(items.map(node => node.props.icon), cases.map(item => item.icon))
     assert.equal(items[0]?.props.description, '未推送數未知')
+    assert.equal(items[1]?.props.description, '未推送數未知')
     assert.equal(items[4]?.props.description, '2 個檔案未提交')
     for (const item of cases) {
       const main = v.find({ type: 'Text', text: item.main })
@@ -183,4 +184,23 @@ test('工作樹的 Agent 狀態與 Git 收尾原因分開', async () => {
       { waiting: 'waiting', working: 'working', unknown: 'unknown', idle: null })
     for (const row of result.rows) assert.deepEqual(row.reasons, ['非本機或主機未知，未檢查 Git'])
   } finally { await worker.deactivate() }
+})
+
+
+test('重新檢查後選中的收尾分類歸零時自動取消篩選', async () => {
+  const fixture = scenarios['cleanup-dirty'].requests
+  let current: Scan = fixture['cleanup.scan']
+  const host = mockHost({ requests: { ...fixture, 'cleanup.scan': () => current } })
+  const panel = await mount({ default: CleanupTab, setup: setupTab }, { host })
+  try {
+    const button = () => panel.findAll({ type: 'Button' }).find(node => node.props.icon === 'upload')!
+    await panel.press(button())
+    assert.equal(button().props.variant, 'solid')
+    current = { ...current, rows: current.rows.filter(row => row.workspaceId !== 'six' && row.workspaceId !== 'seven') }
+    await panel.press({ type: 'IconButton', label: '重新檢查' })
+    assert.equal(button().text, '0')
+    assert.equal(button().disabled, true)
+    assert.equal(button().props.variant, 'outline')
+    assert.deepEqual(panel.findAll({ type: 'ListItem' }).map(node => node.props.title), ['結帳流程', '後台'])
+  } finally { await panel.unmount() }
 })

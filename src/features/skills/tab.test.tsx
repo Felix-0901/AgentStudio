@@ -41,7 +41,7 @@ test('Skill 僅在分頁選中且可見時請求，展開細節、分頁與篩�
     await panel.press(panel.findAll({ type: 'ListItem' })[0])
     tree = JSON.stringify(panel.tree())
     for (const detail of ['52 詞元', '最後使用', '範例專案']) assert.ok(tree.includes(detail))
-    await panel.toggle({ type: 'Collapsible', label: '其他用過 2 · 沒用過 26' })
+    await panel.toggle({ type: 'Collapsible', label: '其他用過 2 · 沒用過 26 · 只能盤點 2' })
     assert.deepEqual(panel.findAll({ type: 'ListItem' }).slice(0, 7).map(node => node.props.title),
       ['review', '工具 1', '工具 2', '工具 3', '工具 4', '工具 5', '工具 6'])
     assert.match(JSON.stringify(panel.tree()), /inventory-plugin/)
@@ -52,7 +52,12 @@ test('Skill 僅在分頁選中且可見時請求，展開細節、分頁與篩�
     assert.deepEqual(panel.findAll({ type: 'ListItem' }).map(node => node.props.title), ['工具 2', '工具 4', '工具 6', 'docs'])
     await panel.press(types()[1])
     assert.equal(types()[1].props.variant, 'outline')
+    await panel.press(types()[3])
+    assert.ok(panel.find({ type: 'Collapsible', label: '其他用過 0 · 沒用過 0 · 只能盤點 1' }))
+    assert.match(JSON.stringify(panel.tree()), /inventory-plugin/)
+    await panel.press(types()[3])
     await panel.press({ type: 'IconButton', label: '篩選' })
+    assert.ok(panel.find({ type: 'Text', text: '詞元為每次對話估算。' }))
     assert.equal(panel.findAll({ type: 'Select', label: '類型' }).length, 0)
     await panel.toggle({ type: 'Checkbox', label: '只看沒用過' })
     assert.equal(panel.findAll({ type: 'ListItem' }).length, 25)
@@ -124,5 +129,30 @@ test('沒有 Skill 項目時停用四個類型按鈕', async () => {
     assert.deepEqual(buttons.map(node => [node.text, node.disabled]),
       [['0/0', true], ['0/0', true], ['0/0', true], ['0/0', true]])
     assert.match(JSON.stringify(panel.tree()), /尚無 Skill 項目/)
+  } finally { await panel.unmount() }
+})
+
+
+test('重新整理後選中的 Skill 類型歸零時自動取消篩選', async () => {
+  const fixture = scenarios['skills-used'].requests
+  const selected = atom('skills')
+  let current = fixture['skills.snapshot']
+  const host = mockHost({ requests: { ...fixture, 'skills.snapshot': () => current } })
+  const panel = await mount({ default: SkillsTab, setup: ctx => setupTab(ctx, selected) }, { host })
+  try {
+    const button = () => panel.findAll({ type: 'Button' }).find(node => node.props.icon === 'blocks')!
+    await panel.press(button())
+    assert.equal(button().props.variant, 'solid')
+    current = { ...current, rows: [], pending: true }
+    await panel.press({ type: 'IconButton', label: '重新整理' })
+    await panel.post('core.featuresChanged', fixture['core.features'])
+    assert.equal(button(), undefined)
+    current = { ...fixture['skills.snapshot'], rows: fixture['skills.snapshot'].rows.filter(row => row.kind !== 'plugin') }
+    await panel.press({ type: 'IconButton', label: '重新整理' })
+    await panel.post('core.featuresChanged', fixture['core.features'])
+    assert.equal(button().text, '0/0')
+    assert.equal(button().disabled, true)
+    assert.equal(button().props.variant, 'outline')
+    assert.ok(panel.find({ type: 'ListItem', label: 'review' }))
   } finally { await panel.unmount() }
 })

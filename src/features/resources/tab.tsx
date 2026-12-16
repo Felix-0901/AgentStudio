@@ -23,7 +23,7 @@ async function refresh() {
 export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>) {
   let enabled = false
   let active = false
-  const initialVersion = version
+  let started = false
   const visible = () => enabled && !ctx.signal.aborted && read(ctx.visible) && (!selected || read(selected) === 'resources')
   function update(changed = false) {
     const next = visible()
@@ -31,25 +31,26 @@ export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>) {
     if (next && (!active || changed || Date.now() - lastRequest >= 30_000)) void refresh()
     active = next
   }
+  function applyFeatures(value: boolean) {
+    started = true
+    enabled = value
+    if (!enabled) {
+      version++
+      set(snapshot, null)
+    }
+    update()
+  }
   const timer = setInterval(() => update(), 1000)
   ctx.subscriptions.push(
     { dispose() { clearInterval(timer); version++ } },
     plugin.on('resources.changed', () => update(true)),
-    plugin.on('core.featuresChanged', features => {
-      enabled = features.resources
-      if (!enabled) {
-        version++
-        set(snapshot, null)
-      }
-      update()
-    })
+    plugin.on('core.featuresChanged', features => applyFeatures(features.resources))
   )
   // The shell resolves the active tab asynchronously from core.features. Check again
   // after that initial request, before waiting for the first visibility timer.
   function initialize(value: boolean) {
-    if (ctx.signal.aborted || version !== initialVersion) return
-    enabled = value
-    update()
+    if (ctx.signal.aborted || started) return
+    applyFeatures(value)
   }
   if (selected) void plugin.request('core.features').then(features => initialize(features.resources), () => initialize(true))
   else initialize(true)
@@ -87,7 +88,7 @@ function Meter({ label, value }: { label: string; value: number | null }) {
 
 function MachineCard({ machine }: { machine: Machine }) {
   const local = machine.level === 'local'
-  const offline = !local && machine.cpu === null && machine.total === null
+  const offline = !local && (machine.total === 0 || (machine.cpu === null && machine.total === null))
   const memory = local && machine.used !== null && machine.total ? 100 * machine.used / machine.total : null
   const tone = machine.pressure === 'critical' ? 'danger' : machine.pressure === 'warning' ? 'warning' : undefined
   const trend = compact(machine.cpuTrend)
@@ -129,9 +130,13 @@ export default function ResourcesTab() {
     ? b.memory - a.memory
     : b.cpu - a.cpu || b.memory - a.memory) : []
   return <Stack gap="md">
-    {!error && data && <Grid columns={data.machines.length > 1 ? 2 : 1} gap="sm">
-      {data.machines.map(m => <MachineCard key={m.name} machine={m} />)}
-    </Grid>}
+    {!error && data && <>
+      <Grid columns={data.machines.length > 1 ? 2 : 1} gap="sm">
+        {data.machines.map(m => <MachineCard key={m.name} machine={m} />)}
+      </Grid>
+      {data.machines.some(m => m.cpuTrend || (m.level === 'local' && m.memoryTrend)) &&
+        <Text muted size="xs">近 30 分鐘</Text>}
+    </>}
     {!error && !!data?.warnings.length && <Callout tone="warning" icon="warning">
       <Stack gap="xs">{data.warnings.map(message => <Text key={message}>{message}</Text>)}</Stack>
     </Callout>}

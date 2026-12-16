@@ -65,6 +65,11 @@ export function setupTab(ctx: PanelContext, selected: ReadonlyAtom<string>) {
         project: read(project)
       })
       if (showing() && version === read(revision)) {
+        const selectedKind = read(kind)
+        if (!result.pending && selectedKind && !result.rows.some(row => row.kind === selectedKind)) {
+          set(kind, null)
+          resetList()
+        }
         set(data, result)
         set(failed, false)
         due = Date.now() + (result.pending ? 100 : 60000)
@@ -126,6 +131,7 @@ function Filters() {
       onChange={value => { set(project, value.slice(1)); reload() }} />
     <Checkbox label="只看沒用過" checked={read(unused)}
       onChange={value => { set(unused, value); resetList() }} />
+    <Text muted size="xs">詞元為每次對話估算。</Text>
   </Stack>
 }
 
@@ -186,6 +192,8 @@ export default function SkillsTab() {
   const top = onlyUnused ? [] : used.slice(0, 5)
   const other = onlyUnused ? [] : used.slice(5)
   const inventoryRows = onlyUnused ? [] : inventory
+  const moreTitle = `其他用過 ${other.length} · 沒用過 ${missing.length}`
+    + (inventoryRows.length ? ` · 只能盤點 ${inventoryRows.length}` : '')
   return <Stack gap="md">
     {ready && <Grid columns={4} gap="xs">
       {(Object.keys(types) as Kind[]).map(value => {
@@ -216,7 +224,7 @@ export default function SkillsTab() {
         </EmptyState> : <EmptyState title="尚無 Skill 項目" /> : <>
           {!!top.length && <UsageList rows={top} />}
           {!!(other.length || missing.length || inventoryRows.length) &&
-            <Collapsible key={String(onlyUnused)} title={`其他用過 ${other.length} · 沒用過 ${missing.length}`}
+            <Collapsible key={String(onlyUnused)} title={moreTitle}
               defaultOpen={onlyUnused}>
               <Stack gap="sm">
                 {!!other.length && <UsageGroup group="used" title="其他用過" rows={other} />}

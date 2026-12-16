@@ -1,5 +1,5 @@
 // Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
-import { atom, Box, Checkbox, Collapsible, EmptyState, Grid, IconButton, List, ListItem, plugin, read, RelativeTime, Row, set, settings, Stack, Text, type PanelContext, type ReadonlyAtom } from 'orca'
+import { atom, Box, Button, Checkbox, Collapsible, EmptyState, Grid, IconButton, List, ListItem, plugin, read, RelativeTime, Row, set, settings, Stack, Text, type PanelContext, type ReadonlyAtom } from 'orca'
 import { compare } from './model'
 import type { Board, Entry, PullList, Background, State, Summary, Target } from './protocol'
 
@@ -12,8 +12,14 @@ export const icons = { waiting: 'bell', working: 'bot', unread: 'check', backgro
 export const summaryStates = ['waiting', 'unread', 'working', 'background'] as const
 const states = [...summaryStates, 'idle'] as const
 const expanded = atom(false)
+const defaults = { waiting: true, working: true, unread: true, background: true, idle: false }
 const filters = atom<Record<State, boolean> & { site?: boolean; background?: boolean }>('overview.filters',
-  { waiting: true, working: true, unread: true, background: true, idle: false }, { persist: 'plugin' })
+  defaults, { persist: 'plugin' })
+
+/** 回到預設篩選（標頭按鈕只看單一類別之後，用來一鍵恢復）。 */
+export function resetFilters() {
+  set(filters, { ...defaults })
+}
 
 export function focusState(state: typeof summaryStates[number]) {
   set(filters, { waiting: false, unread: false, working: false, background: false, idle: false, [state]: true })
@@ -112,7 +118,7 @@ export default function OverviewTab() {
   const hidden = states.flatMap(state => {
     if (selected[state]) return []
     const count = rows.filter(row => row.state === state).length
-    return count ? [count + ' 個' + labels[state]] : []
+    return count ? [count + ' 個' + (/^[A-Za-z]/.test(labels[state]) ? ' ' : '') + labels[state]] : []
   })
 
   return <Stack gap="md">
@@ -131,7 +137,9 @@ export default function OverviewTab() {
     {data?.partial && <Text muted>部分狀態未取得，計數可能不完整。</Text>}
     {data?.backgroundUnavailable && <Text muted>無法讀取背景程式</Text>}
     {!data ? !read(error) && <Text muted>讀取中…</Text> : visible.length ? <List>{visible.map((row, i) => item(row, i, backgroundIds.has(row.workspaceId)))}</List>
-      : rows.length ? <EmptyState title="目前篩選沒有符合的項目" description="可勾選其他狀態查看。" />
+      : rows.length ? <EmptyState title="目前篩選沒有符合的項目" description="其他狀態的項目被篩掉了。">
+        <Button variant="outline" size="sm" icon="filter" onPress={resetFilters}>顯示預設項目</Button>
+      </EmptyState>
       : !data.partial && !data.backgroundUnavailable && <EmptyState title="目前沒有 Agent 或背景程式" />}
     {links === undefined ? !read(error) && <Text muted>PR 讀取中…</Text>
       : links === null ? <Text tone="danger">無法取得 PR 狀態</Text>

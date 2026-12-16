@@ -177,6 +177,13 @@ test('預設隱藏閒置，切換同時套用兩張清單並跨掛載保存', as
     assert.ok(!panel.find({ text: '隱藏 1 個閒置' }))
     for (const label of ['等你', 'Agent 工作中', '完成未讀', '背景執行', '閒置']) await panel.toggle({ label })
     assert.ok(panel.find({ type: 'EmptyState' }))
+    // 全部篩掉時，一鍵回到預設篩選（閒置仍隱藏）。
+    await panel.press({ text: '顯示預設項目' })
+    assert.ok(!panel.find({ type: 'EmptyState' }))
+    assert.equal(idleRows().length, 0)
+    assert.ok(panel.find({ text: '隱藏 1 個閒置' }))
+    for (const label of ['等你', 'Agent 工作中', '完成未讀', '背景執行']) await panel.toggle({ label })
+    assert.ok(panel.find({ type: 'EmptyState' }))
     await panel.toggle({ label: '閒置' })
     persisted = panel.persisted
   } finally { await panel.unmount() }

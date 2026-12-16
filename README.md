@@ -24,4 +24,4 @@ Agent Team 雛形的展示模式：用本機靜態伺服器開 `viewer/index.htm
 
 ## 授權
 
-本專案 MIT。沿用的第三方程式與素材，授權全文放在 `licenses/`，清單見 `THIRD_PARTY_NOTICES.md`。
+本專案採 MIT 授權（見 `LICENSE`）。沿用的第三方程式與素材，授權全文放在 `licenses/`，清單見 `THIRD_PARTY_NOTICES.md`。

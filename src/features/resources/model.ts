@@ -61,7 +61,13 @@ export function parseLsof(out: string): Map<number, string> {
   let pid = 0
   for (const line of out.split('\n')) {
     if (line.startsWith('p')) pid = Number(line.slice(1))
-    else if (line.startsWith('n') && pid) cwds.set(pid, line.slice(1))
+    else if (line.startsWith('n') && pid) cwds.set(pid, line.slice(1).replace(
+      /\\\\|(?:\\x[\da-fA-F]{2})+/g, escaped => {
+        if (escaped === '\\\\') return '\\'
+        // Decode the complete byte run strictly. Leave malformed UTF-8 untouched.
+        try { return decodeURIComponent(escaped.replace(/\\x/g, '%')) }
+        catch { return escaped }
+      }))
   }
   return cwds
 }

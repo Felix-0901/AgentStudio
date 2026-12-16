@@ -140,3 +140,10 @@ test('aborting an in-flight execFile cancels the read before the process timeout
   assert.equal(error, controller.signal.reason)
   assert.ok(Date.now() - start < 3000)
 })
+
+test('lsof 還原 UTF-8 路徑，保留無效位元組和跳脫的反斜線', () => {
+  const paths = parseLsof('p1\nn/a/\\xe5\\xad\\xb8\\xe7\\x94\\x9f/Eco-OS\np2\nn/中a\\xe6\\x96\\x87b\np3\nn/\\\\x41/\\x5c/\\xff\\xe5/\\q')
+  assert.equal(paths.get(1), '/a/學生/Eco-OS')
+  assert.equal(paths.get(2), '/中a文b')
+  assert.equal(paths.get(3), '/\\x41/\\/\\xff\\xe5/\\q')
+})

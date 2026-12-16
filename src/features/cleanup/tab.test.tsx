@@ -5,7 +5,7 @@ import { inspect, reasons } from './git'
 import CleanupTab, { setupTab } from './tab'
 import { scenarios } from './fixtures'
 import { cleanupFeature } from './worker'
-import type { Scan } from './protocol'
+import type { Scan, Session } from './protocol'
 
 const clean = '# branch.upstream origin/main\x00# branch.ab +0 -3\x00'
 test('已同步、無上游、上游消失、未推送與 stash', () => {
@@ -25,7 +25,7 @@ test('含空格的新檔、變更、衝突、改名只算一次，警示未忽�
   assert.deepEqual(info.secrets, ['a b/.env.local', 'keys/prod.pem'])
 })
 
-test('收尾將需處理列在已乾淨之前，保留色調、機密檔名與跳轉', async () => {
+test('執行中的工作樹只列一次，疑似機密優先處理並保留跳轉', async () => {
   let opened: unknown
   const host = mockHost({ requests: {
     ...scenarios['cleanup-dirty'].requests,
@@ -39,18 +39,70 @@ test('收尾將需處理列在已乾淨之前，保留色調、機密檔名與�
     const grouped = JSON.stringify(v.tree())
     assert.ok(grouped.indexOf('結帳流程') < grouped.indexOf('已乾淨 1 個'))
     assert.equal(v.find({ type: 'Collapsible', label: '已乾淨 1 個' })?.props.defaultOpen, false)
-    assert.match(grouped, /2 個要處理/)
+    assert.match(grouped, /1 個要處理/)
     assert.match(grouped, /清單不完整/)
     assert.match(grouped, /2 個檔案未提交/)
     const shown = v.findAll({ type: 'ListItem' })
-    assert.deepEqual(shown.map(node => node.props.icon), ['warning', 'upload'])
+    assert.deepEqual(shown.map(node => node.props.icon), ['warning'])
+    assert.match(String(shown[0]?.props.description), /Agent 工作中/)
     assert.ok(v.findAll({ type: 'Text' }).some(node => node.props.tone === 'danger'))
     await v.toggle({ type: 'Collapsible', label: '還在跑 2 個' })
     assert.deepEqual(v.findAll({ type: 'ListItem' }).map(node => node.props.title),
-      ['結帳流程', '首頁排版', '首頁排版', '範例工作樹'])
+      ['結帳流程', '首頁排版', '範例工作樹'])
+    assert.match(String(v.findAll({ type: 'ListItem' })[1]?.props.description), /1 筆未推送/)
     assert.ok(v.findAll({ type: 'Text' }).some(node => node.props.tone === 'warning'))
+    await v.toggle({ type: 'Collapsible', label: '已乾淨 1 個' })
+    assert.deepEqual(v.findAll({ type: 'ListItem' }).map(node => node.props.title),
+      ['結帳流程', '首頁排版', '範例工作樹', '文件'])
     await v.press(v.findAll({ type: 'ListItem' })[0])
     assert.deepEqual(opened, { workspaceId: 'one' })
+  } finally { await v.unmount() }
+})
+
+test('只把 Git 狀態未知標為危險，未提交優先於未推送數未知', async () => {
+  const cases = [
+    { reasons: ['未推送數未知', '2 個檔案未提交'], icon: 'edit', main: '2 個檔案未提交', muted: true },
+    { reasons: ['未推送數未知'], icon: 'upload', main: '未推送數未知', muted: true },
+    { reasons: ['子模組需另查'], icon: 'info', main: '子模組需另查', muted: true },
+    { reasons: ['非本機或主機未知，未檢查 Git'], icon: 'info', main: '非本機或主機未知，未檢查 Git', muted: true },
+    { reasons: ['2 個檔案未提交', 'Git 狀態未知'], icon: 'info', main: 'Git 狀態未知', muted: false }
+  ]
+  const rows: Session[] = cases.map(({ reasons }, index) => ({
+    workspaceId: String(index), title: '工作樹 ' + index, agent: null, reasons, secrets: []
+  }))
+  const host = mockHost({ requests: { 'cleanup.scan': { rows, at: Date.now(), truncated: false } } })
+  const v = await mount({ default: CleanupTab, setup: setupTab }, { host })
+  try {
+    const items = v.findAll({ type: 'ListItem' })
+    assert.deepEqual(items.map(node => node.props.icon), cases.map(item => item.icon))
+    assert.equal(items[0]?.props.description, '未推送數未知')
+    assert.equal(items[4]?.props.description, '2 個檔案未提交')
+    for (const item of cases) {
+      const main = v.find({ type: 'Text', text: item.main })
+      assert.equal(main?.props.muted, item.muted, item.main)
+      assert.equal(main?.props.tone, item.muted ? undefined : 'danger', item.main)
+    }
+    assert.deepEqual(v.errors, [])
+  } finally { await v.unmount() }
+})
+
+test('Git 乾淨但 Agent 狀態未知仍需處理', async () => {
+  const rows: Session[] = [
+    { workspaceId: 'unknown', title: '尚未確認', agent: 'unknown', reasons: [], secrets: [] },
+    { workspaceId: 'clean', title: '可收尾', agent: null, reasons: [], secrets: [] }
+  ]
+  const host = mockHost({ requests: { 'cleanup.scan': { rows, at: Date.now(), truncated: false } } })
+  const v = await mount({ default: CleanupTab, setup: setupTab }, { host })
+  try {
+    assert.match(JSON.stringify(v.tree()), /1 個要處理/)
+    const items = v.findAll({ type: 'ListItem' })
+    assert.deepEqual(items.map(node => [node.props.title, node.props.icon]), [['尚未確認', 'info']])
+    const status = v.find({ type: 'Text', text: 'Agent 狀態未知' })
+    assert.equal(status?.props.muted, true)
+    assert.equal(status?.props.tone, undefined)
+    await v.toggle({ type: 'Collapsible', label: '已乾淨 1 個' })
+    assert.deepEqual(v.findAll({ type: 'ListItem' }).map(node => node.props.title), ['尚未確認', '可收尾'])
+    assert.deepEqual(v.errors, [])
   } finally { await v.unmount() }
 })
 

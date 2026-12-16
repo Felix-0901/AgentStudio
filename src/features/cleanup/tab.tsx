@@ -63,29 +63,29 @@ async function open(workspaceId: string) {
   set(error, ok ? '' : '無法開啟工作區。')
 }
 
+const isSecretReason = (reason: string) => reason.startsWith('疑似機密')
+
 function issue(reason: string): { icon: IconName; tone?: 'danger'; priority: number } {
-  if (reason.startsWith('疑似機密')) return { icon: 'warning', tone: 'danger', priority: 0 }
-  if (/未知|未檢查|需另查/.test(reason)) return { icon: 'info', tone: 'danger', priority: 1 }
+  if (isSecretReason(reason)) return { icon: 'warning', tone: 'danger', priority: 0 }
+  if (reason === 'Git 狀態未知') return { icon: 'info', tone: 'danger', priority: 1 }
   if (reason.endsWith('未提交')) return { icon: 'edit', priority: 2 }
-  if (reason.endsWith('未推送')) return { icon: 'upload', priority: 3 }
+  if (reason.endsWith('未推送') || reason === '未推送數未知') return { icon: 'upload', priority: 3 }
   return { icon: 'info', priority: 4 }
 }
 
 function rowsList(rows: Session[], running = false) {
   return <List>{rows.map(row => {
     const reasons = [...row.reasons].sort((a, b) => issue(a).priority - issue(b).priority)
+    if (row.agent === 'unknown') reasons.push('Agent 狀態未知')
     const main = reasons[0]
     const primary = main ? issue(main) : null
-    const state = row.agent === 'waiting' ? 'Agent 等你' : row.agent === 'working' ? 'Agent 工作中' : 'Agent 狀態未知'
-    const details = [
-      ...(running ? reasons : reasons.slice(1)),
-      ...row.secrets,
-      ...(!running && row.agent === 'unknown' ? [state] : [])
-    ]
+    const activity = row.agent === 'waiting' ? 'Agent 等你' : row.agent === 'working' ? 'Agent 工作中' : null
+    const details = [...(running ? reasons : reasons.slice(1)), ...row.secrets]
+    if (!running && activity) details.push(activity)
     return <ListItem key={row.workspaceId} title={row.title}
       icon={running ? 'activity' : primary?.icon ?? 'check'}
       description={details.join(' · ') || undefined} onPress={() => open(row.workspaceId)}>
-      {running ? <Text tone={row.agent === 'waiting' ? 'warning' : undefined} muted={row.agent !== 'waiting'}>{state}</Text>
+      {running ? <Text tone={row.agent === 'waiting' ? 'warning' : undefined} muted={row.agent !== 'waiting'}>{activity}</Text>
         : primary && <Text tone={primary.tone} muted={!primary.tone}>{main}</Text>}
     </ListItem>
   })}</List>
@@ -93,9 +93,15 @@ function rowsList(rows: Session[], running = false) {
 
 export default function CleanupTab() {
   const scan = read(data)
-  const running = scan?.rows.filter(row => row.agent === 'waiting' || row.agent === 'working') ?? []
-  const needsAttention = scan?.rows.filter(row => row.reasons.length > 0) ?? []
-  const clean = scan?.rows.filter(row => !row.reasons.length && row.agent !== 'waiting' && row.agent !== 'working') ?? []
+  const running: Session[] = []
+  const needsAttention: Session[] = []
+  const clean: Session[] = []
+  for (const row of scan?.rows ?? []) {
+    const active = row.agent === 'waiting' || row.agent === 'working'
+    if (active && !row.reasons.some(isSecretReason)) running.push(row)
+    else if (row.reasons.length || row.agent === 'unknown') needsAttention.push(row)
+    else clean.push(row)
+  }
   return <Stack gap="md">
     <Row justify="between" align="center">
       {scan ? <Text>{`${needsAttention.length} 個要處理 · `}<RelativeTime at={scan.at} /></Text>

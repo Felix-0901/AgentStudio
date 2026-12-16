@@ -4,13 +4,11 @@
 import { atom, Button, Heading, plugin, read, Row, set, Stack, Tab, Tabs, Text, type PanelContext } from 'orca'
 import type { EnabledFeatures } from './core/protocol'
 import CleanupTab, { setupTab as setupCleanup } from './features/cleanup/tab'
-import type { Summary } from './features/overview/protocol'
-import OverviewTab, { focusState, icons, labels, summaryStates, setupTab as setupOverview } from './features/overview/tab'
+import OverviewTab, { focusState, icons, labels, summary, summaryStates, setupTab as setupOverview } from './features/overview/tab'
 import ResourcesTab, { setupTab as setupResources } from './features/resources/tab'
 import SkillsTab, { setupTab as setupSkills } from './features/skills/tab'
 
 const features = atom<EnabledFeatures | null>(null)
-const summary = atom<Summary | null>(null)
 /** 使用者最後選的分頁（跨面板保存）。 */
 const selectedTab = atom('selectedTab', 'overview', { persist: 'plugin' })
 /** 實際顯示的分頁：selectedTab 被關掉時改用第一個開著的分頁。各分頁用它判斷要不要刷新。 */
@@ -22,21 +20,11 @@ function applyFeatures(next: EnabledFeatures): void {
   const preferred = read(selectedTab)
   const open = TAB_ORDER.filter((id) => next[id])
   set(activeTab, open.includes(preferred as (typeof TAB_ORDER)[number]) ? preferred : (open[0] ?? preferred))
-  void refreshSummary()
 }
 
 function selectTab(value: string): void {
   set(selectedTab, value)
   set(activeTab, value)
-}
-
-async function refreshSummary(): Promise<void> {
-  if (read(features)?.overview === false) return set(summary, null)
-  try {
-    set(summary, await plugin.request('overview.summary'))
-  } catch {
-    set(summary, null)
-  }
 }
 
 export function setup(ctx: PanelContext): void {

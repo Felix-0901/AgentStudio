@@ -1,8 +1,9 @@
 // Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
 import { atom, Box, Checkbox, Collapsible, EmptyState, Grid, IconButton, List, ListItem, plugin, read, RelativeTime, Row, set, settings, Stack, Text, type PanelContext, type ReadonlyAtom } from 'orca'
 import { compare } from './model'
-import type { Board, Entry, PullList, Site, State, Target } from './protocol'
+import type { Board, Entry, PullList, Site, State, Summary, Target } from './protocol'
 
+export const summary = atom<Summary | null>(null)
 const board = atom<Board | null>(null)
 const prs = atom<PullList | null | undefined>(undefined)
 const error = atom('')
@@ -18,33 +19,45 @@ export function focusState(state: typeof summaryStates[number]) {
   set(filters, { waiting: false, unread: false, working: false, site: false, idle: false, [state]: true })
 }
 
-async function refresh(full: boolean) {
+async function refresh(full: boolean, showBoard = true) {
   try {
-    if (full) await plugin.request('overview.summary')
+    set(summary, await plugin.request('overview.summary'))
+    if (!showBoard) return
     set(board, await plugin.request('overview.board'))
     set(error, '')
     if (full) set(prs, await plugin.request('overview.prs').catch(() => null))
   } catch {
+    set(summary, null)
     set(error, '無法更新總覽，請重試。')
   }
 }
 
-export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>) {
+export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>, now = Date.now) {
   let enabled = false
   let active = false
-  const visible = () => enabled && read(ctx.visible) && (!selected || read(selected) === 'overview')
-  function update() {
-    const next = visible()
-    if (next && !active) void refresh(true)
-    active = next
+  let due = 0
+  function update(changed = false) {
+    if (!enabled || !read(ctx.visible)) {
+      active = false
+      due = 0
+      return
+    }
+    const showBoard = !selected || read(selected) === 'overview'
+    const entering = showBoard && !active
+    if (entering || changed || now() >= due) {
+      if (entering || now() >= due) due = now() + 15_000
+      void refresh(entering, showBoard)
+    }
+    active = showBoard
   }
-  // Panel atoms have no change subscription. Check visibility locally, without calling the worker.
-  const timer = setInterval(update, 1000)
+  // Check visibility locally. Other tabs still display the header, but need no board or PRs.
+  const timer = setInterval(() => update(), 1000)
   ctx.subscriptions.push(
     { dispose: () => clearInterval(timer) },
-    plugin.on('overview.changed', () => { if (visible()) void refresh(false) }),
+    plugin.on('overview.changed', () => update(true)),
     plugin.on('core.featuresChanged', features => {
       enabled = features.overview
+      if (!enabled) set(summary, null)
       update()
     })
   )
@@ -66,7 +79,7 @@ function item(row: Entry | Site, i: number) {
   return <ListItem key={key} icon={icons[row.state]} title={row.title}
     description={waiting ? [row.detail, row.taskTitle].filter(Boolean).join(' · ') : undefined}
     onPress={() => open(row)}>
-    <Text muted={!waiting} tone={waiting ? 'warning' : 'neutral'} size="sm">{row.state === 'site' ? (row.port ? ':' + row.port : row.command)
+    <Text muted={!waiting} tone={waiting ? 'warning' : 'neutral'} size="sm">{row.state === 'site' ? ':' + row.port
       : row.stateStartedAt != null ? <RelativeTime at={row.stateStartedAt} format="duration" /> : '—'}</Text>
   </ListItem>
 }

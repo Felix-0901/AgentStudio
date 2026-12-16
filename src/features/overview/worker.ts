@@ -106,15 +106,11 @@ export function createOverviewFeature(makeSampler = siteSampler): WorkerFeature 
       }
       function schedule() {
         if (timer || signal.aborted) return
-        timer = setTimeout(async () => {
+        // Only a visible panel requests a fresh summary and triggers ps/lsof.
+        timer = setTimeout(() => {
           timer = undefined
           if (pending) return schedule()
-          try {
-            await refresh()
-            if (!signal.aborted) orca.panels.post('overview.changed', null)
-          } catch {
-            orca.log('總覽暫時無法更新')
-          }
+          if (!signal.aborted) orca.panels.post('overview.changed', null)
         }, 500)
       }
       const handles = [

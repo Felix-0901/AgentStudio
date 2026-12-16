@@ -3,7 +3,7 @@ import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import type { FeatureHandle } from '../../contracts/feature'
 import { classify, cleanTaskTitle, compare, pulls, summarize } from './model'
 import { createOverviewFeature } from './worker'
-import { matchSites, siteSampler } from './servers'
+import { matchSites, run, shortCommand, siteSampler } from './servers'
 import OverviewTab, { setupTab } from './tab'
 import { scenarios } from './fixtures'
 
@@ -188,14 +188,14 @@ test('預設隱藏閒置，切換同時套用兩張清單並跨掛載保存', as
   } finally { await reopened.unmount() }
 })
 
-test('網站只算本機最深工作區，去重並優先保留埠號，不傳命令或路徑', async () => {
+test('網站只算本機最深工作區，去重並保留埠號，不傳命令或路徑', async () => {
   let calls = 0
   const sample = siteSampler(new AbortController().signal, async (file, args) => {
     calls++
     if (file === '/bin/ps') return ['npm run dev', 'node /secret/vite --token secret', 'next-server', 'vite', 'vitest']
       .map((command, i) => (i + 1) + ' 1 0:01 42 ' + command).join('\n')
     if (args.includes('-d')) return 'p1\nfcwd\nn/w/a/ui\np2\nn/w/a/ui\np3\nn/remote\np4\nn/wrong'
-    return 'p2\nn[::1]:5173\np3\nn*:3000'
+    return 'p2\nn[::1]:5173\np3\nn*:3000\np4\nn*:4000'
   })
   const servers = await sample()
   await sample()
@@ -209,20 +209,20 @@ test('網站只算本機最深工作區，去重並優先保留埠號，不傳�
   assert.deepEqual(summarize(agents, sites), { waiting: 0, working: 1, unread: 0, sites: 1 })
 })
 
-test('無法讀取埠時保留短名稱，無法取樣時回報缺資料', async () => {
+test('無法讀取監聽埠或程序時回報缺資料', async () => {
   const signal = new AbortController().signal
   const sample = siteSampler(signal, async (file, args) => {
     if (file === '/bin/ps') return '12 1 0:00 123 next-server'
     if (args.includes('-d')) return 'p12\nn/a'
     throw new Error()
   })
-  assert.deepEqual(await sample(), [{ cwd: '/a', command: 'next' }])
+  assert.equal(await sample(), null)
   assert.equal(await siteSampler(signal, async () => { throw new Error() })(), null)
 })
 
 test('網站單獨變動與偵測失敗都更新標頭，Agent 清單不受影響', async () => {
   let handle: FeatureHandle
-  let servers: { cwd: string; command: string }[] | null = []
+  let servers: { cwd: string; command: string; port: number }[] | null = []
   const feature = createOverviewFeature(() => async () => servers)
   const host = mockHost({ results: {
     'workspace.list': { workspaces: [{ id: 'one', name: '商店', kind: 'worktree', path: '/w', branch: 'main', hostId: 'local' }], truncated: false },
@@ -235,7 +235,7 @@ test('網站單獨變動與偵測失敗都更新標頭，Agent 清單不受影�
   try {
     const base = { waiting: 0, working: 1, unread: 0, sites: 0 }
     await worker.request('overview.summary')
-    servers = [{ cwd: '/w', command: 'vite' }]
+    servers = [{ cwd: '/w', command: 'vite', port: 5173 }]
     await worker.request('overview.summary')
     servers = null
     await worker.request('overview.summary')
@@ -246,4 +246,92 @@ test('網站單獨變動與偵測失敗都更新標頭，Agent 清單不受影�
     await worker.request('overview.summary')
     assert.deepEqual(worker.posts.map(p => p.payload), [base, { ...base, sites: 1 }, { ...base, sitesUnavailable: true }, base])
   } finally { await worker.deactivate() }
+})
+
+test('只有 TCP LISTEN 的候選程序計入網站，排除未監聽的建置、檢查與背景工作', async () => {
+  const commands = ['next build', 'vite build --watch', 'webpack --mode production', 'next lint',
+    'tsx watch scripts/x.ts', 'nodemon worker.js', 'node /next-app/.bin/vite', 'next dev', 'vite', 'next-server']
+  const sample = siteSampler(new AbortController().signal, async (file, args) => {
+    if (file === '/bin/ps') return commands.map((cmd, i) => (i + 1) + ' 1 0:00 42 ' + cmd).join('\n')
+    if (args.includes('-d')) return commands.map((_, i) => 'p' + (i + 1) + '\nn/w/' + i).join('\n')
+    assert.ok(args.includes('-sTCP:LISTEN') && args.includes('-iTCP') && args.includes('-a'))
+    return 'p7\nn*:5173\np8\nn127.0.0.1:3000\np9\nn*:0\np10\nn*:65536'
+  })
+  assert.deepEqual(await sample(), [
+    { cwd: '/w/6', command: 'vite', port: 5173 }, { cwd: '/w/7', command: 'next', port: 3000 }
+  ])
+  assert.equal(shortCommand('/opt/node /vite-app/.bin/next dev'), 'next')
+  assert.equal(shortCommand('node /next-app/scripts/worker.js --name vite'), 'dev')
+  assert.equal(shortCommand('/bin/next-server (v15)'), 'next')
+})
+
+test('取樣在 12 秒內共用，屆滿重讀並移除已停止監聽的網站', async () => {
+  let now = 0
+  let reads = 0
+  const sample = siteSampler(new AbortController().signal, async (file, args) => {
+    if (file === '/bin/ps') { reads++; return '1 1 0:00 42 vite' }
+    if (args.includes('-d')) return 'p1\nn/work'
+    return reads === 1 ? 'p1\nn*:5173' : ''
+  }, () => now)
+  const initial = sample()
+  assert.equal(initial, sample())
+  assert.equal((await initial)?.[0].port, 5173)
+  now = 11_999
+  assert.equal((await sample())?.[0].port, 5173)
+  assert.equal(reads, 1)
+  now++
+  assert.deepEqual(await sample(), [])
+  assert.equal(reads, 2)
+})
+
+test('取樣逾時與中斷會終止子程序，已中斷不再執行', async () => {
+  for (const abort of [false, true]) {
+    const controller = new AbortController()
+    let calls = 0
+    const sample = siteSampler(controller.signal, (_file, _args, signal) => {
+      calls++
+      return run('/bin/sleep', ['5'], signal, abort ? 10_000 : 50)
+    })
+    const start = Date.now()
+    const pending = sample()
+    if (abort) controller.abort()
+    assert.equal(await pending, null)
+    assert.ok(Date.now() - start < 3000)
+    assert.equal(await sample(), null)
+    assert.equal(calls, 1)
+  }
+})
+
+test('沒有 Agent 事件也會每 15 秒重取摘要和清單，隱藏時暫停', async () => {
+  let now = 0
+  let summaries = 0
+  let boards = 0
+  let prs = 0
+  const requests = scenarios['overview-waiting'].requests
+  const host = mockHost({ requests: {
+    'overview.summary': () => { summaries++; return requests['overview.summary'] },
+    'overview.board': () => { boards++; return { ...requests['overview.board'], sites: boards === 1 ? [] : requests['overview.board'].sites } },
+    'overview.prs': () => { prs++; return requests['overview.prs'] }
+  } })
+  const panel = await mount({ default: OverviewTab, setup: ctx => setupTab(ctx, undefined, () => now) }, { host })
+  const tick = async (time: number) => {
+    now = time
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    await panel.settled()
+  }
+  try {
+    await tick(14_999)
+    assert.deepEqual([summaries, boards, prs], [1, 1, 1])
+    assert.ok(!panel.find({ text: ':5173' }))
+    await tick(15_000)
+    assert.deepEqual([summaries, boards, prs], [2, 2, 1])
+    assert.ok(panel.find({ text: ':5173' }))
+    await panel.setVisible(false)
+    await tick(30_000)
+    await panel.post('overview.changed', null)
+    assert.deepEqual([summaries, boards, prs], [2, 2, 1])
+    await panel.setVisible(true)
+    await tick(31_000)
+    assert.deepEqual([summaries, boards, prs], [3, 3, 2])
+  } finally { await panel.unmount() }
 })

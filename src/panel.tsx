@@ -1,11 +1,13 @@
-// 右側邊欄外殼（主管維護）：最上方固定顯示「等你 / 工作中」，下面用分頁切換各功能。
+// 右側邊欄外殼（主管維護）：最上方固定顯示「等你 / 工作中 / 完成未讀」，下面用分頁切換各功能。
 // 各分頁的內容由 src/features/<id>/tab.tsx 提供：default export 元件，選擇性 export setupTab(ctx, selectedTab)；
 // selectedTab 是目前選中的分頁 id，分頁沒被選中時可以略過刷新。
 import { atom, Badge, Heading, plugin, read, Row, set, Stack, Tab, Tabs, Text, type PanelContext } from 'orca'
 import type { EnabledFeatures, OverviewSummary } from './core/protocol'
 import CleanupTab, { setupTab as setupCleanup } from './features/cleanup/tab'
 import OverviewTab, { setupTab as setupOverview } from './features/overview/tab'
+import MobileTab, { setupTab as setupMobile } from './features/mobile/tab'
 import ResourcesTab, { setupTab as setupResources } from './features/resources/tab'
+import SkillsTab, { setupTab as setupSkills } from './features/skills/tab'
 
 const features = atom<EnabledFeatures | null>(null)
 const summary = atom<OverviewSummary | null>(null)
@@ -13,7 +15,7 @@ const summary = atom<OverviewSummary | null>(null)
 const selectedTab = atom('selectedTab', 'overview', { persist: 'plugin' })
 /** 實際顯示的分頁：selectedTab 被關掉時改用第一個開著的分頁。各分頁用它判斷要不要刷新。 */
 const activeTab = atom<string>('overview')
-const TAB_ORDER = ['overview', 'resources', 'cleanup'] as const
+const TAB_ORDER = ['overview', 'resources', 'cleanup', 'skills', 'mobile'] as const
 
 function applyFeatures(next: EnabledFeatures): void {
   set(features, next)
@@ -46,6 +48,8 @@ export function setup(ctx: PanelContext): void {
   setupOverview?.(ctx, activeTab)
   setupResources?.(ctx, activeTab)
   setupCleanup?.(ctx, activeTab)
+  setupSkills?.(ctx, activeTab)
+  setupMobile?.(ctx, activeTab)
 }
 
 export default function Panel() {
@@ -68,6 +72,16 @@ export default function Panel() {
       <Tab value="cleanup" label="收尾" icon="branch">
         <CleanupTab />
       </Tab>
+    ),
+    enabled.skills && (
+      <Tab value="skills" label="Skill" icon="puzzle">
+        <SkillsTab />
+      </Tab>
+    ),
+    enabled.mobile && (
+      <Tab value="mobile" label="手機" icon="rocket">
+        <MobileTab />
+      </Tab>
     )
   ].filter(Boolean)
 
@@ -79,6 +93,7 @@ export default function Panel() {
           <Row gap="xs">
             <Badge tone={counts.waiting > 0 ? 'warning' : 'neutral'}>等你 {counts.waiting}</Badge>
             <Badge tone="accent">工作中 {counts.working}</Badge>
+            {counts.unread > 0 && <Badge tone="success">未讀 {counts.unread}</Badge>}
           </Row>
         )}
       </Row>

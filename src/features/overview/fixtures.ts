@@ -14,7 +14,7 @@ export const scenarios = {
     results: { 'workspace.list': { workspaces: [], truncated: false } },
     requests: {
       'overview.board': board,
-      'overview.summary': { waiting: 1, working: 1 },
+      'overview.summary': { waiting: 1, working: 1, unread: 0 },
       'overview.prs': {
         rows: [{ workspaceId: 'one', title: '#42 結帳流程', detail: '檢查失敗', failing: true }],
         truncated: true

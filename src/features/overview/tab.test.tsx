@@ -11,7 +11,7 @@ test('等你排在工作中與閒置前，摘要按 Agent 計數', () => {
     title: state, state: classify(state), workspaceId: 'one', detail: ''
   })).sort(compare)
   assert.deepEqual(rows.map(r => r.state), ['waiting', 'waiting', 'working', 'idle'])
-  assert.deepEqual(summarize(rows), { waiting: 2, working: 1 })
+  assert.deepEqual(summarize(rows), { waiting: 2, working: 1, unread: 0 })
 })
 
 test('PR 依 identity 或工作區配對，失敗置頂並排除已合併', () => {
@@ -36,11 +36,11 @@ test('摘要只有在計數變動時才送出', async () => {
     deactivate: () => handle.dispose()
   }, { host })
   try {
-    assert.deepEqual(await w.request('overview.summary'), { waiting: 1, working: 0 })
+    assert.deepEqual(await w.request('overview.summary'), { waiting: 1, working: 0, unread: 0 })
     await w.request('overview.summary')
     host.respond('agents.list', { agents: [{ state: 'working', terminalId: null, title: '測試', agent: 'codex', stateStartedAt: 1 }] })
     await w.request('overview.summary')
-    assert.deepEqual(w.posts.map(p => p.payload), [{ waiting: 1, working: 0 }, { waiting: 0, working: 1 }])
+    assert.deepEqual(w.posts.map(p => p.payload), [{ waiting: 1, working: 0, unread: 0 }, { waiting: 0, working: 1, unread: 0 }])
   } finally { await w.deactivate() }
 })
 

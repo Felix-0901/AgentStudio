@@ -11,6 +11,8 @@ export interface OverviewSummary {
   /** 需要人處理的 Agent 數（Orca 的 blocked 或 waiting）。 */
   waiting: number
   working: number
+  /** 已完成但使用者還沒看過的 Agent 數（Agent 狀態 done，且所在工作區 Orca 標記為未讀）。 */
+  unread: number
 }
 
 declare module 'orca' {

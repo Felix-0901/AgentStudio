@@ -48,7 +48,7 @@ test('面板隱藏時不掃描 Git', async () => {
   try {
     assert.equal(scans, 0)
     await v.setVisible(true)
-    await v.post('core.featuresChanged', { overview: true, cleanup: true, resources: true, studio: true })
+    await v.post('core.featuresChanged', { overview: true, cleanup: true, resources: true, skills: false, mobile: false, studio: true })
     assert.equal(scans, 1)
   } finally { await v.unmount() }
 })

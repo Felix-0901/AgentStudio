@@ -13,7 +13,7 @@ export function compare(a: Entry, b: Entry) {
 }
 
 export function summarize(entries: Entry[]): OverviewSummary {
-  const counts = { waiting: 0, working: 0 }
+  const counts = { waiting: 0, working: 0, unread: 0 }
   for (const { state } of entries) if (state !== 'idle') counts[state]++
   return counts
 }

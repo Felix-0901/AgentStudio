@@ -3,11 +3,13 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { FeatureHandle, FeatureId, WorkerFeature } from './contracts/feature'
 import type { EnabledFeatures } from './core/protocol'
 import { cleanupFeature } from './features/cleanup/worker'
+import { mobileFeature } from './features/mobile/worker'
 import { overviewFeature } from './features/overview/worker'
 import { resourcesFeature } from './features/resources/worker'
+import { skillsFeature } from './features/skills/worker'
 
 // Agent Team 畫面（src/studio/、viewer/）延後到重新設計多種場景時再啟用，第一版不載入。
-const FEATURES: readonly WorkerFeature[] = [overviewFeature, resourcesFeature, cleanupFeature]
+const FEATURES: readonly WorkerFeature[] = [overviewFeature, resourcesFeature, cleanupFeature, skillsFeature, mobileFeature]
 
 const running = new Map<FeatureId, FeatureHandle>()
 let reconciling: Promise<void> = Promise.resolve()

@@ -17,7 +17,7 @@ function scenario(data: Snapshot) {
   return {
     persisted: { plugin: { selectedTab: 'resources' } },
     requests: {
-      'core.features': { resources: true, overview: false, cleanup: false, studio: false },
+      'core.features': { resources: true, overview: false, cleanup: false, skills: false, mobile: false, studio: false },
       'resources.snapshot': data
     }
   }

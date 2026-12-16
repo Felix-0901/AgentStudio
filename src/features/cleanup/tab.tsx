@@ -1,5 +1,5 @@
 // Adapted from brodesigns/orca-session-check @ bb2f77a243cbace5cd3ef120475c281a67b925ae (MIT, licenses/session-check.txt)
-import { atom, Heading, IconButton, List, ListItem, plugin, read, RelativeTime, Row, set, settings, Stack, Text, type PanelContext, type ReadonlyAtom } from 'orca'
+import { atom, Badge, Card, Collapsible, EmptyState, Grid, Heading, IconButton, List, ListItem, plugin, read, RelativeTime, Row, set, settings, Stack, Text, type PanelContext, type ReadonlyAtom } from 'orca'
 import type { Scan, Session } from './protocol'
 
 const data = atom<Scan | null>(null)
@@ -38,11 +38,14 @@ export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>) {
       update()
     })
   )
-  void settings.get('features.cleanup').then(value => {
+  function initialize(value: boolean) {
     if (ctx.signal.aborted) return
-    enabled = value !== false
+    enabled = value
     update()
-  })
+  }
+  // The shell resolves its selected tab asynchronously from the same request.
+  if (selected) void plugin.request('core.features').then(features => initialize(features.cleanup))
+  else void settings.get('features.cleanup').then(value => initialize(value !== false))
 }
 
 async function open(workspaceId: string) {
@@ -50,22 +53,41 @@ async function open(workspaceId: string) {
   set(error, ok ? '' : '無法開啟工作區。')
 }
 
-function group(title: string, rows: Session[]) {
-  if (!rows.length) return null
-  return <Stack gap="xs">
-    <Heading level={3}>{title} · {rows.length}</Heading>
-    <List>{rows.map(row => (
-      <ListItem key={row.workspaceId} title={row.title} description={row.reasons.join(' · ')}
-        onPress={() => open(row.workspaceId)}>
-        {row.secrets.length > 0 && <Text tone="danger">Git 未忽略或已追蹤 · {row.secrets.join('、')}</Text>}
-      </ListItem>
-    ))}</List>
-  </Stack>
+function tone(reason: string) {
+  if (reason.startsWith('疑似機密')) return 'danger'
+  if (reason.endsWith('未提交')) return 'warning'
+  if (reason.endsWith('未推送')) return 'accent'
+  return 'neutral'
+}
+
+function rowsList(rows: Session[]) {
+  return <List>{rows.map(row => (
+    <ListItem key={row.workspaceId} title={row.title} onPress={() => open(row.workspaceId)}>
+      <Stack gap="xs">
+        {!!row.reasons.length && <Row gap="xs" wrap>
+          {row.reasons.map(reason => <Badge key={reason} tone={tone(reason)}>{reason}</Badge>)}
+        </Row>}
+        {row.secrets.length > 0 && <Text size="sm" tone="danger">Git 未忽略或已追蹤 · {row.secrets.join('、')}</Text>}
+      </Stack>
+    </ListItem>
+  ))}</List>
 }
 
 export default function CleanupTab() {
   const scan = read(data)
-  return <Stack gap="sm">
+  const needsAttention = scan?.rows.filter(row => row.reasons.length > 0) ?? []
+  const clean = scan?.rows.filter(row => !row.reasons.length) ?? []
+  return <Stack gap="md">
+    {scan && <Grid columns={2} gap="xs">
+      <Card><Stack gap="xs">
+        <Heading level={2}><Text tone="warning" muted={!needsAttention.length}>{needsAttention.length}</Text></Heading>
+        <Text size="xs">需要處理</Text>
+      </Stack></Card>
+      <Card><Stack gap="xs">
+        <Heading level={2}><Text tone="success" muted={!clean.length}>{clean.length}</Text></Heading>
+        <Text size="xs">已乾淨</Text>
+      </Stack></Card>
+    </Grid>}
     <Row justify="between">
       <Heading level={2}>收尾檢查</Heading>
       <IconButton icon="refresh" label="重新檢查" disabled={read(busy)} onPress={refresh} />
@@ -75,9 +97,9 @@ export default function CleanupTab() {
     {scan && <Stack gap="sm">
       <Text muted>上次檢查 <RelativeTime at={scan.at} /> · 關閉前請重新檢查</Text>
       {scan.truncated && <Text tone="warning">工作區清單不完整</Text>}
-      {!scan.rows.length && <Text muted>目前沒有工作樹</Text>}
-      {group('需確認', scan.rows.filter(row => row.reasons.length))}
-      {group('可安心關閉', scan.rows.filter(row => !row.reasons.length))}
+      {!scan.rows.length && <EmptyState title="目前沒有工作樹" />}
+      {!!needsAttention.length && rowsList(needsAttention)}
+      {!!clean.length && <Collapsible title={`已乾淨 ${clean.length} 個`} defaultOpen={false}>{rowsList(clean)}</Collapsible>}
     </Stack>}
   </Stack>
 }

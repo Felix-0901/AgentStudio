@@ -13,7 +13,7 @@ test('renders host and worktree measurements and skips refresh while hidden', as
   const panel = await mount({ default: ResourcesTab, setup: setupTab }, { host })
   try {
     const tree = JSON.stringify(panel.tree())
-    for (const label of ['範例工作區', '估算', 'MCP', '開發伺服器', 'Docker', 'Agent']) assert.ok(tree.includes(label))
+    for (const label of ['範例工作區', '估算', 'MCP', '開發伺服器', 'Docker', 'Agent', '其他 2 個', '遠端 · 基本']) assert.ok(tree.includes(label))
     await panel.setVisible(false)
     await panel.post('resources.changed', null)
     assert.equal(requests, 1)

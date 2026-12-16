@@ -22,7 +22,7 @@ test('含空格的新檔、變更、衝突、改名只算一次，警示未忽�
   assert.deepEqual(info.secrets, ['a b/.env.local', 'keys/prod.pem'])
 })
 
-test('收尾顯示警告與可關閉工作樹，點列只跳轉', async () => {
+test('收尾將需處理列在已乾淨之前，保留色調、機密檔名與跳轉', async () => {
   let opened: unknown
   const host = mockHost({ requests: {
     ...scenarios['cleanup-dirty'].requests,
@@ -33,7 +33,10 @@ test('收尾顯示警告與可關閉工作樹，點列只跳轉', async () => {
     assert.deepEqual(v.errors, [])
     assert.deepEqual(v.warnings, [])
     assert.match(JSON.stringify(v.tree()), /\.env.local/)
-    assert.match(JSON.stringify(v.tree()), /可安心關閉/)
+    const grouped = JSON.stringify(v.tree())
+    assert.ok(grouped.indexOf('結帳流程') < grouped.indexOf('已乾淨 1 個'))
+    assert.equal(v.find({ type: 'Collapsible', label: '已乾淨 1 個' })?.props.defaultOpen, false)
+    assert.deepEqual(v.findAll({ type: 'Badge' }).map(node => node.props.tone), ['warning', 'danger', 'accent', 'neutral'])
     await v.press(v.findAll({ type: 'ListItem' })[0])
     assert.deepEqual(opened, { workspaceId: 'one' })
   } finally { await v.unmount() }

@@ -1,11 +1,17 @@
 // Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
-import { atom, Badge, Heading, IconButton, List, ListItem, plugin, read, Row, set, settings, Stack, Text, type PanelContext, type ReadonlyAtom } from 'orca'
-import type { Board, Entry, PullList, Target } from './protocol'
+import { atom, Badge, Card, Checkbox, Collapsible, EmptyState, Grid, Heading, IconButton, List, ListItem, plugin, read, RelativeTime, Row, set, settings, Stack, Text, type PanelContext, type ReadonlyAtom } from 'orca'
+import { summarize } from './model'
+import type { Board, Entry, PullList, State, Target } from './protocol'
 
 const board = atom<Board | null>(null)
 const prs = atom<PullList | null | undefined>(undefined)
 const error = atom('')
-const labels = { waiting: '等你', working: '工作中', idle: '閒置' } as const
+const labels = { waiting: '等你', working: '工作中', unread: '完成未讀', idle: '閒置' } as const
+const tones = { waiting: 'warning', working: 'accent', unread: 'success', idle: 'neutral' } as const
+const states = ['waiting', 'working', 'unread', 'idle'] as const
+const summaryStates = ['waiting', 'working', 'unread'] as const
+const filters = atom<Record<State, boolean>>('overview.filters',
+  { waiting: true, working: true, unread: true, idle: false }, { persist: 'plugin' })
 
 async function refresh(full: boolean) {
   try {
@@ -49,12 +55,19 @@ async function open({ workspaceId, terminalId }: Target) {
   set(error, ok ? '' : '無法開啟工作區。')
 }
 
-function entries(rows: Entry[]) {
+function entries(rows: Entry[], agentRows = false) {
+  if (!rows.length) return <EmptyState title="目前沒有項目" description="可勾選其他狀態查看。" />
   return <List>{rows.map((row, i) => (
-    <ListItem key={String(i)} title={row.title} description={row.detail} onPress={() => open(row)}>
-      <Badge tone={row.state === 'waiting' ? 'warning' : row.state === 'working' ? 'accent' : 'neutral'}>
-        {labels[row.state]}
-      </Badge>
+    <ListItem key={row.terminalId ?? (agentRows ? `${row.workspaceId}-${i}` : row.workspaceId)}
+      title={row.title} description={agentRows ? undefined : row.detail} onPress={() => open(row)}>
+      <Stack gap="xs">
+        {agentRows && <Text muted size="sm">
+          {row.detail}
+          {row.stateStartedAt != null && <> · <RelativeTime at={row.stateStartedAt} format="duration" /></>}
+          {row.taskTitle && ` · ${row.taskTitle}`}
+        </Text>}
+        <Row><Badge tone={tones[row.state]}>{labels[row.state]}</Badge></Row>
+      </Stack>
     </ListItem>
   ))}</List>
 }
@@ -62,23 +75,50 @@ function entries(rows: Entry[]) {
 export default function OverviewTab() {
   const data = read(board)
   const links = read(prs)
-  return <Stack gap="sm">
+  const selected = read(filters)
+  const counts = data && summarize(data.agents)
+  const visible = (rows: Entry[]) => rows.filter(row => selected[row.state])
+  const hidden = data && states.flatMap(state => {
+    if (selected[state]) return []
+    const count = [...data.agents, ...data.spaces].filter(row => row.state === state).length
+    return count ? [`${count} 個${labels[state]}`] : []
+  })
+
+  return <Stack gap="md">
+    {counts && <Grid columns={3} gap="xs">
+      {summaryStates.map(state => <Card key={state}>
+        <Stack gap="xs">
+          <Heading level={2}><Text tone={counts[state] ? tones[state] : 'neutral'} muted={!counts[state]}>{counts[state]}</Text></Heading>
+          <Text size="xs" muted={!counts[state]}>{labels[state]}</Text>
+        </Stack>
+      </Card>)}
+    </Grid>}
     <Row justify="between">
-      <Heading level={2}>Agent 動態</Heading>
+      <Heading level={2}>顯示狀態</Heading>
       <IconButton icon="refresh" label="重新整理總覽" onPress={() => refresh(true)} />
     </Row>
+    <Grid columns={2} gap="xs">
+      {states.map(state => <Checkbox key={state} label={labels[state]} checked={selected[state]}
+        onChange={checked => set(filters, { ...read(filters), [state]: checked })} />)}
+    </Grid>
+    {!!hidden?.length && <Text muted size="xs">已隱藏 {hidden.join('、')}</Text>}
     {read(error) && <Text tone="warning">{read(error)}</Text>}
     {data?.partial && <Text tone="warning">部分狀態未取得，計數可能不完整。</Text>}
-    {!data ? <Text muted>讀取中…</Text> : data.agents.length ? entries(data.agents) : <Text muted>目前沒有 Agent</Text>}
-    <Heading level={2}>待處理 PR</Heading>
-    {links?.truncated && <Text tone="warning">PR 清單不完整</Text>}
-    {links === undefined ? <Text muted>讀取中…</Text> : links === null ? <Text muted>無法取得 PR 狀態</Text>
-      : links.rows.length ? <List>{links.rows.map(row => (
+    <Collapsible title="Agent 動態" defaultOpen>
+      {data ? entries(visible(data.agents), true) : <Text muted>讀取中…</Text>}
+    </Collapsible>
+    <Collapsible key={links?.rows.length ? 'prs-with-rows' : 'prs-empty'}
+      title="待處理 PR" description={links === undefined ? '讀取中…' : links === null ? '無法取得 PR 狀態'
+        : links.truncated ? 'PR 清單不完整' : !links.rows.length ? '沒有待處理的 PR' : undefined}
+      defaultOpen={!!links?.rows.length}>
+      {!!links?.rows.length && <List>{links.rows.map(row => (
         <ListItem key={row.workspaceId} title={row.title} description={row.detail} onPress={() => open(row)}>
           {row.failing && <Badge tone="danger">需處理</Badge>}
         </ListItem>
-      ))}</List> : !links.truncated && <Text muted>沒有待處理的 PR</Text>}
-    <Heading level={2}>工作區</Heading>
-    {data && (data.spaces.length ? entries(data.spaces) : <Text muted>目前沒有工作區</Text>)}
+      ))}</List>}
+    </Collapsible>
+    <Collapsible title="工作區" defaultOpen={false}>
+      {data && entries(visible(data.spaces))}
+    </Collapsible>
   </Stack>
 }

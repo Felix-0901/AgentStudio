@@ -80,7 +80,7 @@ export default function OverviewTab() {
   const visible = (rows: Entry[]) => rows.filter(row => selected[row.state])
   const hidden = data && states.flatMap(state => {
     if (selected[state]) return []
-    const count = [...data.agents, ...data.spaces].filter(row => row.state === state).length
+    const count = data.agents.filter(row => row.state === state).length
     return count ? [`${count} 個${labels[state]}`] : []
   })
 
@@ -101,7 +101,7 @@ export default function OverviewTab() {
       {states.map(state => <Checkbox key={state} label={labels[state]} checked={selected[state]}
         onChange={checked => set(filters, { ...read(filters), [state]: checked })} />)}
     </Grid>
-    {!!hidden?.length && <Text muted size="xs">已隱藏 {hidden.join('、')}</Text>}
+    {!!hidden?.length && <Text muted size="xs">{`已隱藏 Agent：${hidden.join('、')}`}</Text>}
     {read(error) && <Text tone="warning">{read(error)}</Text>}
     {data?.partial && <Text tone="warning">部分狀態未取得，計數可能不完整。</Text>}
     <Collapsible title="Agent 動態" defaultOpen>

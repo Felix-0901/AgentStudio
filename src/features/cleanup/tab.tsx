@@ -23,6 +23,7 @@ async function refresh() {
 export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>) {
   let enabled = false
   let active = false
+  let receivedFeatures = false
   const visible = () => enabled && read(ctx.visible) && (!selected || read(selected) === 'cleanup')
   function update() {
     const next = visible()
@@ -34,18 +35,27 @@ export function setupTab(ctx: PanelContext, selected?: ReadonlyAtom<string>) {
   ctx.subscriptions.push(
     { dispose: () => clearInterval(timer) },
     plugin.on('core.featuresChanged', features => {
+      receivedFeatures = true
       enabled = features.cleanup
       update()
     })
   )
-  function initialize(value: boolean) {
-    if (ctx.signal.aborted) return
+  async function initialize() {
+    let value: boolean
+    try {
+      // The shell resolves its selected tab asynchronously from the same request.
+      const features = selected ? await plugin.request('core.features').catch(() => null) : null
+      if (ctx.signal.aborted || receivedFeatures) return
+      value = features ? features.cleanup : (await settings.get('features.cleanup')) !== false
+    } catch {
+      if (!ctx.signal.aborted && !receivedFeatures) set(error, '無法讀取收尾設定。')
+      return
+    }
+    if (ctx.signal.aborted || receivedFeatures) return
     enabled = value
     update()
   }
-  // The shell resolves its selected tab asynchronously from the same request.
-  if (selected) void plugin.request('core.features').then(features => initialize(features.cleanup))
-  else void settings.get('features.cleanup').then(value => initialize(value !== false))
+  void initialize()
 }
 
 async function open(workspaceId: string) {

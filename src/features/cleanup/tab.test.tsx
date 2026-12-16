@@ -1,4 +1,5 @@
 // Adapted from brodesigns/orca-session-check @ bb2f77a243cbace5cd3ef120475c281a67b925ae (MIT, licenses/session-check.txt)
+import { atom } from 'orca'
 import { assert, mockHost, mount, test } from 'orca/testing'
 import { inspect, reasons } from './git'
 import CleanupTab, { setupTab } from './tab'
@@ -54,4 +55,26 @@ test('面板隱藏時不掃描 Git', async () => {
     await v.post('core.featuresChanged', { overview: true, cleanup: true, resources: true, skills: false, studio: true })
     assert.equal(scans, 1)
   } finally { await v.unmount() }
+})
+
+
+test('共用功能請求失敗時，收尾依設定決定是否掃描', async () => {
+  const selected = atom('cleanup')
+  for (const enabled of [true, false]) {
+    let scans = 0
+    let featureRequests = 0
+    const host = mockHost({
+      settings: { 'features.cleanup': enabled },
+      requests: {
+        'core.features': () => { featureRequests++; throw new Error('無法讀取共用功能') },
+        'cleanup.scan': () => { scans++; return scenarios['cleanup-dirty'].requests['cleanup.scan'] }
+      }
+    })
+    const v = await mount({ default: CleanupTab, setup: ctx => setupTab(ctx, selected) }, { host })
+    try {
+      assert.equal(featureRequests, 1)
+      assert.equal(scans, enabled ? 1 : 0)
+      assert.deepEqual(v.errors, [])
+    } finally { await v.unmount() }
+  }
 })

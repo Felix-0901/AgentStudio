@@ -67,6 +67,37 @@ test('摘要只有在計數變動時才送出', async () => {
   } finally { await w.deactivate() }
 })
 
+test('工作區優先顯示等你，只有閒置才帶入 Agent 的完成未讀或工作中', async () => {
+  const workspace = { id: 'one', name: '測試', kind: 'worktree', path: '/w/one', branch: 'main', hostId: 'local' } as const
+  const cases = [
+    { workspaceState: 'done', agentStates: ['done', 'working', 'blocked'], expected: 'waiting' },
+    { workspaceState: 'done', agentStates: ['working'], expected: 'unread' },
+    { workspaceState: 'working', agentStates: ['done'], expected: 'working' },
+    { workspaceState: 'inactive', agentStates: ['working', 'done'], expected: 'unread' },
+    { workspaceState: 'inactive', agentStates: ['done', 'working'], expected: 'unread' },
+    { workspaceState: 'inactive', agentStates: ['working'], expected: 'working' }
+  ] as const
+  let handle: FeatureHandle
+  const host = mockHost()
+  const worker = await mountWorker({
+    default: async orca => { handle = await overviewFeature.start(orca) },
+    deactivate: () => handle.dispose()
+  }, { host })
+  try {
+    for (const { workspaceState, agentStates, expected } of cases) {
+      host.respond('workspace.list', { workspaces: [{ ...workspace, status: {
+        state: workspaceState, unread: true, terminalCount: agentStates.length, lastActivityAt: 1
+      } }], truncated: false })
+      host.respond('agents.list', { agents: agentStates.map(state => ({
+        state, terminalId: null, title: '測試', agent: 'codex', stateStartedAt: 1
+      })) })
+      await worker.request('overview.summary')
+      const board = await worker.request('overview.board')
+      assert.equal(board.spaces[0].state, expected, `${workspaceState} / ${agentStates.join(', ')}`)
+    }
+  } finally { await worker.deactivate() }
+})
+
 test('總覽點擊 Agent 跳到終端', async () => {
   let opened: unknown
   const host = mockHost({ requests: {
@@ -127,9 +158,11 @@ test('預設隱藏閒置，切換同時套用兩張清單並跨掛載保存', as
     await panel.toggle({ type: 'Collapsible', label: '工作區' })
     const idleRows = () => panel.findAll({ type: 'ListItem' }).filter(node => node.props.title === '文件 / 閒置範例')
     assert.equal(idleRows().length, 0)
-    assert.ok(panel.find({ text: '已隱藏 2 個閒置' }))
+    assert.ok(panel.find({ text: '已隱藏 Agent：1 個閒置' }))
+    assert.ok(!panel.find({ text: '已隱藏 Agent：2 個閒置' }))
     await panel.toggle({ label: '閒置' })
     assert.equal(idleRows().length, 2)
+    assert.ok(!panel.find({ text: '已隱藏 Agent：1 個閒置' }))
     for (const label of ['等你', '工作中', '完成未讀', '閒置']) await panel.toggle({ label })
     assert.ok(panel.find({ type: 'EmptyState' }))
     await panel.toggle({ label: '閒置' })

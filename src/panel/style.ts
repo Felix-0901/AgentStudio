@@ -29,6 +29,7 @@ export const css = `
 
 /* sections & rows: shared 3 column grid  [icon 16][text][value] */
 .sh{display:grid;grid-template-columns:16px 1fr auto;gap:8px;align-items:center;height:24px;padding:0 6px;margin-top:8px;color:var(--mu);font-size:11px;font-weight:500}
+.sh.plain{grid-template-columns:1fr auto}
 .sh .dot{width:6px;height:6px;border-radius:50%;justify-self:center}
 .row{display:grid;grid-template-columns:16px 1fr auto;column-gap:8px;row-gap:5px;align-items:center;padding:7px 6px;border-radius:7px}
 .row:hover{background:var(--sf)}

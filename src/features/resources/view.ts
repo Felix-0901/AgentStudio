@@ -91,7 +91,7 @@ export function resources(ui: UI, s: Snapshot | null, seconds?: number) {
     bar('', s.machines.length + ' 台主機' + (seconds ? ' · 每 ' + seconds + ' 秒取樣' : '')) +
     s.machines.map(card).join('') +
     s.warnings.map((w) => note(w, 'wait')).join('') +
-    '<div class="sh"><span></span><span>工作區 · ' +
+    '<div class="sh plain"><span>工作區 · ' +
     (s.warming ? '記憶體（CPU 暖機中）' : 'CPU') +
     '</span><span>' +
     rows.length +

@@ -1,6 +1,4 @@
 // Adapted from Juanpe/orca-pit-wall @ 8609658bdecce832b95316d4756bf8a60584dd14 (MIT, licenses/pit-wall.txt)
-import { set } from 'orca'
-import { focus } from './tab'
 import { classifyAgents, summarize, type Observation } from './model'
 import type { Board, PullList } from './protocol'
 
@@ -47,13 +45,6 @@ const overview = scenario([
 const long = { ...working, stateStartedAt: now - 7_300_000 }
 export const scenarios = {
   'overview-default': overview,
-  'overview-focus-working': {
-    ...overview,
-    requests: { ...overview.requests, 'overview.board': () => {
-      set(focus, 'working')
-      return overview.requests['overview.board']
-    } }
-  },
   'overview-empty': scenario([]),
   'overview-waiting': scenario([waiting, unread, working, idle], [site], prs),
   'overview-background': scenario([long, { ...long, dispatched: true, workspaceId: 'one', title: waiting.title }, idle], [site,

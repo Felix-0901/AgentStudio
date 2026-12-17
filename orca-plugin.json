@@ -3,7 +3,7 @@
   "id": "agent-studio",
   "name": "Agent Studio",
   "version": "0.2.0",
-  "description": "個人 Orca 工具箱：Agent 狀態總覽、整機與 worktree 資源、收尾檢查、Skill 使用統計。",
+  "description": "Agent 狀態總覽、時間線、整機與 worktree 資源、收尾檢查、Skill 使用統計與工作日誌。",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.300"
@@ -17,8 +17,8 @@
         "id": "studio",
         "title": "Agent Studio",
         "icon": "agent",
-        "entry": "src/panel.tsx",
-        "ui": "components"
+        "entry": "src/panel/main.ts",
+        "ui": "html"
       }
     ],
     "events": [
@@ -39,6 +39,13 @@
       {
         "key": "features.overview",
         "title": "顯示「總覽」分頁",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "features.timeline",
+        "title": "顯示「時間線」分頁",
+        "description": "關閉後停止記錄 Agent 狀態變化。紀錄保存在本機 7 天。",
         "type": "boolean",
         "default": true
       },
@@ -64,6 +71,13 @@
         "default": true
       },
       {
+        "key": "features.journal",
+        "title": "顯示「日誌」分頁",
+        "description": "關閉後停止讀取對話紀錄與 Git 提交。",
+        "type": "boolean",
+        "default": true
+      },
+      {
         "key": "resources.sampleSeconds",
         "title": "資源取樣間隔（秒）",
         "type": "integer",
@@ -85,6 +99,12 @@
     },
     {
       "kind": "settings:own"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "history:read"
     }
   ]
 }

@@ -6,9 +6,11 @@ import { cleanupFeature } from './features/cleanup/worker'
 import { overviewFeature } from './features/overview/worker'
 import { resourcesFeature } from './features/resources/worker'
 import { skillsFeature } from './features/skills/worker'
+import { timelineFeature } from './features/timeline/worker'
+import { journalFeature } from './features/journal/worker'
 
 // Agent Team 畫面（src/studio/、viewer/）延後到重新設計多種場景時再啟用，第一版不載入。
-const FEATURES: readonly WorkerFeature[] = [overviewFeature, resourcesFeature, cleanupFeature, skillsFeature]
+const FEATURES: readonly WorkerFeature[] = [overviewFeature, timelineFeature, resourcesFeature, cleanupFeature, skillsFeature, journalFeature]
 
 const running = new Map<FeatureId, FeatureHandle>()
 let reconciling: Promise<void> = Promise.resolve()
